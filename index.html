@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0b0d0e" />
+  <title>DEADFALL — Quarantine Sector 07</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%230b0d0e'/%3E%3Ccircle cx='16' cy='16' r='8.5' fill='none' stroke='%23d6a13c' stroke-width='2'/%3E%3Cpath d='M16 3v8M16 21v8M3 16h8M21 16h8' stroke='%23dcd8cc' stroke-width='2' stroke-linecap='square'/%3E%3Ccircle cx='16' cy='16' r='2' fill='%23c9323b'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Oswald:wght@400;500;600;700&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/src/styles/main.css" />
+</head>
+<body>
+  <!-- WebGPU / WebGL2 canvas mounts here -->
+  <div id="game-root"></div>
+
+  <!-- Low-health heartbeat edge pulse -->
+  <div id="fx-lowhealth" aria-hidden="true"></div>
+
+  <!-- ============================ TACTICAL HUD ============================ -->
+  <div id="hud" class="hidden" aria-hidden="true">
+
+    <!-- Top left: quiet wave readout (compass kept in the DOM, hidden) -->
+    <div id="hud-top">
+      <div id="compass" class="hidden">
+        <div id="compass-strip"></div>
+        <div id="compass-threats"></div>
+        <div class="compass-needle"></div>
+      </div>
+      <div id="compass-readout">
+        <span id="compass-heading" class="hidden">000</span>
+        <span id="wave-label">WAVE 01</span><span class="sep">&middot;</span><span id="infected-label">00</span>
+      </div>
+    </div>
+
+    <!-- Kill feed -->
+    <div id="killfeed"></div>
+
+    <!-- Centre reticle stack -->
+    <div id="crosshair">
+      <i class="ch ch-t"></i><i class="ch ch-b"></i><i class="ch ch-l"></i><i class="ch ch-r"></i><i class="ch ch-dot"></i>
+    </div>
+    <div id="hitmarker" class="hm"><i class="t"></i><i class="b"></i><i class="l"></i><i class="r"></i></div>
+    <div id="hitmarker-head" class="hm hm-head"><i class="t"></i><i class="b"></i><i class="l"></i><i class="r"></i></div>
+    <div id="damage-layer"></div>
+
+    <!-- Wave banner -->
+    <div id="banner">
+      <div id="banner-title">WAVE 01</div>
+      <div id="banner-sub">CONTAIN THE BREACH</div>
+    </div>
+
+    <!-- Pickup toast -->
+    <div id="toast"></div>
+
+    <!-- Bottom left: vitals -->
+    <div id="vitals">
+      <div class="bar bar-health"><div id="health-fill" class="bar-fill"></div></div>
+      <div class="bar bar-stamina"><div id="stamina-fill" class="bar-fill"></div></div>
+      <span id="health-value" class="hidden">100</span>
+      <span id="flashlight-ind" class="hidden">LIGHT</span>
+    </div>
+
+    <!-- Bottom right: weapon -->
+    <div id="weapon-panel">
+      <div id="weapon-strip">
+        <div class="slot" data-slot="0"><b>1</b><span>M9</span></div>
+        <div class="slot" data-slot="1"><b>2</b><span>M4</span></div>
+        <div class="slot" data-slot="2"><b>3</b><span>M870</span></div>
+      </div>
+      <div id="ammo-row">
+        <span id="ammo-current">15</span>
+        <span id="ammo-divider">/</span>
+        <span id="ammo-reserve">60</span>
+      </div>
+      <div id="reload-bar"><div id="reload-fill"></div></div>
+      <div id="weapon-meta">
+        <span id="weapon-name">M9</span>
+        <span id="throwables">
+          <span class="thr"><em>G</em><b id="frag-count">0</b></span>
+          <span class="thr"><em>Q</em><b id="flare-count">0</b></span>
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================ TITLE SCREEN ============================ -->
+  <section id="screen-title" class="screen">
+    <!-- backend state is still tracked here for hud.js; it is displayed in the pause panel -->
+    <span id="backend-badge" class="hidden"><span id="backend-name">DETECTING</span></span>
+
+    <div class="title-body">
+      <h1 class="title-logo">DEADFALL</h1>
+      <div class="title-sub">SECTOR 07</div>
+      <div class="title-actions">
+        <button id="btn-deploy" class="btn btn-primary" type="button" disabled>
+          <span class="btn-text">DEPLOY</span>
+        </button>
+        <button id="btn-settings" class="btn btn-quiet" type="button">SETTINGS</button>
+      </div>
+      <div id="boot-status" class="mono dim">INITIALIZING</div>
+    </div>
+  </section>
+
+  <!-- ============================ PAUSE / SETTINGS ============================ -->
+  <section id="screen-pause" class="screen screen-dim hidden">
+    <div class="panel">
+      <div id="pause-kicker" class="panel-kicker mono">OPERATION SUSPENDED</div>
+      <h2 id="pause-title" class="panel-title">PAUSED</h2>
+
+      <button id="btn-resume" class="btn btn-primary" type="button">
+        <span class="btn-text">RESUME</span><span class="btn-arrow">&#9654;</span>
+      </button>
+
+      <div class="field">
+        <label class="field-label" for="sens-slider">MOUSE SENSITIVITY <span id="sens-value" class="mono">1.00</span></label>
+        <input id="sens-slider" type="range" min="0.2" max="3" step="0.05" value="1" />
+      </div>
+
+      <div class="field">
+        <label class="field-label">RENDER QUALITY</label>
+        <div class="seg" data-role="quality">
+          <button type="button" data-quality="ultra">ULTRA</button>
+          <button type="button" data-quality="high">HIGH</button>
+          <button type="button" data-quality="medium">MEDIUM</button>
+        </div>
+      </div>
+
+      <div class="field field-inline">
+        <label class="field-label">AUDIO</label>
+        <button id="btn-mute" class="btn btn-ghost btn-small" type="button">SOUND ON</button>
+      </div>
+
+      <div class="controls-grid mono">
+        <span><kbd>W A S D</kbd>Move</span><span><kbd>SHIFT</kbd>Sprint</span>
+        <span><kbd>C</kbd>Crouch</span><span><kbd>LMB</kbd>Fire</span>
+        <span><kbd>RMB</kbd>Aim</span><span><kbd>R</kbd>Reload</span>
+        <span><kbd>1 2 3</kbd>Weapons</span><span><kbd>G</kbd>Frag</span>
+        <span><kbd>Q</kbd>Flare</span><span><kbd>F</kbd>Flashlight</span>
+      </div>
+
+      <button id="btn-abort" class="btn btn-ghost" type="button">ABORT MISSION</button>
+
+      <div id="perf">
+        <span id="perf-backend">---</span>
+        <span class="perf-sep"></span>
+        <span id="fps-value">--</span><span class="unit">FPS</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ AFTER-ACTION ============================ -->
+  <section id="screen-gameover" class="screen screen-blood hidden">
+    <div class="panel">
+      <div class="panel-kicker mono crimson">OPERATOR KIA // SIGNAL LOST</div>
+      <h2 class="panel-title">AFTER-ACTION REPORT</h2>
+
+      <div class="aar">
+        <div class="aar-row"><span>WAVE REACHED</span><b id="aar-wave">0</b></div>
+        <div class="aar-row"><span>INFECTED NEUTRALIZED</span><b id="aar-kills">0</b></div>
+        <div class="aar-row"><span>HEADSHOTS</span><b id="aar-headshots">0</b></div>
+        <div class="aar-row"><span>ACCURACY</span><b id="aar-accuracy">0%</b></div>
+        <div class="aar-row aar-score"><span>SCORE</span><b id="aar-score">0</b></div>
+      </div>
+
+      <button id="btn-redeploy" class="btn btn-primary" type="button">
+        <span class="btn-text">REDEPLOY</span><span class="btn-arrow">&#9654;</span>
+      </button>
+    </div>
+  </section>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

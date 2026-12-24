@@ -1,0 +1,6 @@
+node_modules/
+dist/
+tools/pov_*.png
+tools/_fps_*.jpg
+.DS_Store
+*.log

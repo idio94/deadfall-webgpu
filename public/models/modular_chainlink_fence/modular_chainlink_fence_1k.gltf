@@ -1,0 +1,318 @@
+{
+  "asset": {
+    "generator": "glTF-Transform v4.5.1",
+    "version": "2.0"
+  },
+  "accessors": [
+    {
+      "type": "SCALAR",
+      "componentType": 5123,
+      "count": 31188,
+      "bufferView": 0,
+      "byteOffset": 0
+    },
+    {
+      "type": "SCALAR",
+      "componentType": 5123,
+      "count": 69,
+      "bufferView": 0,
+      "byteOffset": 62376
+    },
+    {
+      "type": "VEC3",
+      "componentType": 5126,
+      "count": 17240,
+      "max": [
+        0.7936366200447083,
+        1.3600033521652222,
+        0.07415155321359634
+      ],
+      "min": [
+        -7.3205156326293945,
+        -1.1399842500686646,
+        -2.0741517543792725
+      ],
+      "bufferView": 1,
+      "byteOffset": 0
+    },
+    {
+      "type": "VEC3",
+      "componentType": 5126,
+      "count": 17240,
+      "bufferView": 1,
+      "byteOffset": 12
+    },
+    {
+      "type": "VEC2",
+      "componentType": 5126,
+      "count": 17240,
+      "bufferView": 1,
+      "byteOffset": 24
+    },
+    {
+      "type": "VEC3",
+      "componentType": 5126,
+      "count": 45,
+      "max": [
+        1.3827636241912842,
+        1.3449997901916504,
+        0.021500637754797935
+      ],
+      "min": [
+        -6.482483863830566,
+        -1.005000114440918,
+        -0.9299941658973694
+      ],
+      "bufferView": 2,
+      "byteOffset": 0
+    },
+    {
+      "type": "VEC3",
+      "componentType": 5126,
+      "count": 45,
+      "bufferView": 2,
+      "byteOffset": 12
+    },
+    {
+      "type": "VEC2",
+      "componentType": 5126,
+      "count": 45,
+      "bufferView": 2,
+      "byteOffset": 24
+    }
+  ],
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteOffset": 0,
+      "byteLength": 62516,
+      "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 62516,
+      "byteLength": 551680,
+      "byteStride": 32,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 614196,
+      "byteLength": 1440,
+      "byteStride": 32,
+      "target": 34962
+    }
+  ],
+  "samplers": [
+    {
+      "magFilter": 9729,
+      "minFilter": 9987,
+      "wrapS": 10497,
+      "wrapT": 10497
+    }
+  ],
+  "textures": [
+    {
+      "source": 1,
+      "sampler": 0
+    },
+    {
+      "source": 0,
+      "sampler": 0
+    },
+    {
+      "source": 2,
+      "sampler": 0
+    },
+    {
+      "source": 4,
+      "sampler": 0
+    },
+    {
+      "source": 3,
+      "sampler": 0
+    },
+    {
+      "source": 5,
+      "sampler": 0
+    }
+  ],
+  "images": [
+    {
+      "name": "modular_chainlink_fence_posts_nor_gl",
+      "mimeType": "image/jpeg",
+      "uri": "textures/modular_chainlink_fence_posts_nor_gl_1k.jpg"
+    },
+    {
+      "name": "modular_chainlink_fence_posts_diff",
+      "mimeType": "image/jpeg",
+      "uri": "textures/modular_chainlink_fence_posts_diff_1k.jpg"
+    },
+    {
+      "name": "modular_chainlink_fence_posts_metal-modular_chainlink_fence_posts_rough",
+      "mimeType": "image/jpeg",
+      "uri": "textures/modular_chainlink_fence_posts_arm_1k.jpg"
+    },
+    {
+      "name": "modular_chainlink_fence_wire_nor_gl",
+      "mimeType": "image/jpeg",
+      "uri": "textures/modular_chainlink_fence_wire_nor_gl_1k.jpg"
+    },
+    {
+      "name": "modular_chainlink_fence_wire_diff-modular_chainlink_fence_wire_opacity",
+      "mimeType": "image/jpeg",
+      "uri": "textures/modular_chainlink_fence_wire_diff_1k.jpg"
+    },
+    {
+      "name": "modular_chainlink_fence_wire_metal-modular_chainlink_fence_wire_rough",
+      "mimeType": "image/jpeg",
+      "uri": "textures/modular_chainlink_fence_wire_arm_1k.jpg"
+    }
+  ],
+  "buffers": [
+    {
+      "uri": "modular_chainlink_fence.bin",
+      "byteLength": 615636
+    }
+  ],
+  "materials": [
+    {
+      "name": "modular_chainlink_fence_posts",
+      "doubleSided": true,
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 0
+        },
+        "metallicRoughnessTexture": {
+          "index": 2
+        }
+      },
+      "normalTexture": {
+        "index": 1
+      }
+    },
+    {
+      "name": "modular_chainlink_fence_wire",
+      "alphaMode": "BLEND",
+      "doubleSided": true,
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 3,
+          "extensions": {
+            "KHR_texture_transform": {
+              "offset": [
+                -3.999999999999996,
+                1.00000017484556
+              ],
+              "rotation": 1.5707963705062866,
+              "scale": [
+                4,
+                4
+              ]
+            }
+          }
+        },
+        "metallicRoughnessTexture": {
+          "index": 5,
+          "extensions": {
+            "KHR_texture_transform": {
+              "offset": [
+                -3.999999999999996,
+                1.00000017484556
+              ],
+              "rotation": 1.5707963705062866,
+              "scale": [
+                4,
+                4
+              ]
+            }
+          }
+        }
+      },
+      "normalTexture": {
+        "index": 4,
+        "extensions": {
+          "KHR_texture_transform": {
+            "offset": [
+              -3.999999999999996,
+              1.00000017484556
+            ],
+            "rotation": 1.5707963705062866,
+            "scale": [
+              4,
+              4
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "meshes": [
+    {
+      "name": "Cube.012",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 2,
+            "NORMAL": 3,
+            "TEXCOORD_0": 4
+          },
+          "mode": 4,
+          "material": 0,
+          "indices": 0
+        }
+      ]
+    },
+    {
+      "name": "Cylinder.140",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 5,
+            "NORMAL": 6,
+            "TEXCOORD_0": 7
+          },
+          "mode": 4,
+          "material": 1,
+          "indices": 1
+        }
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "modular_chainlink_fence_door_latch",
+      "translation": [
+        1.2805109024047852,
+        1.1399966478347778,
+        0
+      ],
+      "mesh": 0
+    },
+    {
+      "name": "modular_chainlink_fence_door_gate",
+      "translation": [
+        0.5492749214172363,
+        1.0750000476837158,
+        0
+      ],
+      "mesh": 1
+    }
+  ],
+  "scenes": [
+    {
+      "name": "Scene",
+      "nodes": [
+        0,
+        1
+      ]
+    }
+  ],
+  "scene": 0,
+  "extensionsUsed": [
+    "KHR_texture_transform"
+  ],
+  "extensionsRequired": [
+    "KHR_texture_transform"
+  ]
+}

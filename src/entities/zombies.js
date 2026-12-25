@@ -112,6 +112,20 @@ const SOLDIER_LOOK = {
   spitter:  { rough: 0.58, metal: 0.14, coat: 0.35, coatRough: 0.36 },
 };
 const SOLDIER_ENV = 1.15; // crisp HDRI / cruiser-strobe glints on wet shoulders and helmets
+
+// ---- distinct Blender-sculpted variants (assets.cloneZombie): archetype -> public variant name ----
+const VARIANT = { shambler: 'walker', runner: 'runner', brute: 'brute', spitter: 'spitter' };
+// Authored GLBs keep their painted albedo / emissive; they only receive a thin rain film on top.
+const VARIANT_WET = {
+  shambler: { coat: 0.38, coatRough: 0.3, env: 1.1 },   // soaked fatigues
+  runner:   { coat: 0.5, coatRough: 0.22, env: 1.15 },  // blood-slick civilian
+  brute:    { coat: 0.55, coatRough: 0.18, env: 1.25 }, // wet EOD plate + decon tanks
+  spitter:  { coat: 0.6, coatRough: 0.16, env: 1.2 },   // glossy hazmat rubber
+};
+const KILL_CREDITS = { walker: 100, runner: 125, spitter: 180, brute: 350 };
+const HEADSHOT_CREDITS = 50;
+const AGGRO_RANGE = 24;
+const AGGRO_SOUND = { shambler: 'aggro', runner: 'runner_shriek', brute: 'brute_roar', spitter: 'spitter_gurgle' };
 const WALK_REF_SPEED = 1.45; // m/s the 'Walk' clip covers at 1.8 m height
 const RUN_REF_SPEED = 3.9;
 
@@ -623,8 +637,10 @@ export class ZombieManager {
     this.vfx = vfx || null;
     this.assets = assets;
     this._dt = 1 / 60;
-    this._soldierDims = null;
-    this._soldierFailed = false;
+    this._soldierDims = new Map(); // bind-pose height per GLB variant
+    this._rigFailed = {};          // archetypes whose skinned rig could not be built
+    /** Optional hook: ({ type, headshot, position, credits, archetype, id, score, wave }) => void */
+    this.onKill = null;
 
     // ---- anatomical hitboxes parented to the animated bones of Soldier rigs ----
     this.hitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
@@ -724,6 +740,9 @@ export class ZombieManager {
     this._threatCount = 0;
     this._groanCd = 0;
     this._hurtCd = 0;
+    this._aggroCd = 0;
+    this._stepCd = 0;
+    this._hordeT = rnd(5, 9);
     this._elapsed = 0;
   }
 
@@ -732,11 +751,12 @@ export class ZombieManager {
   // -------------------------------------------------------------------------------------------
 
   _buildRig(type) {
-    if (this.assets?.soldier && !this._soldierFailed) {
+    const A = this.assets;
+    if (A && (typeof A.cloneZombie === 'function' || typeof A.cloneSoldier === 'function') && !this._rigFailed[type]) {
       let real = null;
-      try { real = this._buildSoldierRig(type); } catch (err) { console.warn('[zombies] Soldier rig failed, using procedural rig', err); }
+      try { real = this._buildSoldierRig(type); } catch (err) { console.warn('[zombies] Skinned rig failed, using procedural rig', err); }
       if (real) return real;
-      this._soldierFailed = true;
+      this._rigFailed[type] = true;
     }
     const G = this.geo;
     const T = this.textures;
@@ -952,11 +972,35 @@ export class ZombieManager {
     };
   }
 
-  /** Skinned Soldier.glb body: reskinned materials, AnimationMixer, bone-attached hitboxes. */
+  /**
+   * Skinned body for an archetype. Prefers the archetype's own Blender GLB
+   * (zombie_walker / runner / brute / spitter via assets.cloneZombie), then the shared Soldier.
+   */
   _buildSoldierRig(type) {
-    const clone = this.assets.cloneSoldier();
-    const model = clone && clone.root;
-    if (!model) return null;
+    const A = this.assets;
+    let clone = null;
+    if (typeof A.cloneZombie === 'function') {
+      try { clone = A.cloneZombie(VARIANT[type]); } catch (err) { clone = null; }
+      if (clone && clone.root && clone.variantKey && clone.variantKey !== 'soldier') {
+        try {
+          const rig = this._rigFromClone(type, clone);
+          if (rig) return rig;
+        } catch (err) {
+          console.warn(`[zombies] ${VARIANT[type]} variant rig failed, falling back to Soldier`, err);
+        }
+        clone = null;
+      }
+    }
+    if (!(clone && clone.root) && typeof A.cloneSoldier === 'function') clone = A.cloneSoldier();
+    return clone && clone.root ? this._rigFromClone(type, clone) : null;
+  }
+
+  /** Skinned GLB body: weathered materials, AnimationMixer, bone-attached hitboxes. */
+  _rigFromClone(type, clone) {
+    const model = clone.root;
+    const variantKey = clone.variantKey || 'soldier';
+    // one of the four authored zombie GLBs: keep its painted textures + emissive pustules / visor
+    const custom = variantKey !== 'soldier';
     const G = this.geo;
     const T = this.textures;
     const B = BODIES[type];
@@ -997,7 +1041,8 @@ export class ZombieManager {
     tilt.add(model);
 
     // ---- measure the skinned bind pose once, then scale to the archetype's real-world height ----
-    if (!this._soldierDims) {
+    let dims = this._soldierDims.get(variantKey);
+    if (!dims) {
       model.updateMatrixWorld(true);
       let h = 0, minY = 0;
       try {
@@ -1010,12 +1055,13 @@ export class ZombieManager {
         minY = 0;
       }
       if (!(h > 0.05)) return null;
-      this._soldierDims = { h, minY };
+      dims = { h, minY };
+      this._soldierDims.set(variantKey, dims);
     }
     const unitH = SOLDIER_HEIGHT[type] / ARCHETYPES[type].scale; // root is later scaled by cfg.scale
-    const k = unitH / this._soldierDims.h;
+    const k = unitH / dims.h;
     model.scale.multiplyScalar(k);
-    model.position.y = -this._soldierDims.minY * k;
+    model.position.y = -dims.minY * k;
     const hk = unitH / 1.78; // body-proportion factor for hitboxes / gore
 
     // ---- reskin: weathered, infected quarantine trooper (never a clean sci-fi soldier) ----
@@ -1027,19 +1073,45 @@ export class ZombieManager {
     const look = SOLDIER_LOOK[type];
     const grime = this.grimeTex;
     const cracks = this.visorCrackTex;
+    const wet = VARIANT_WET[type];
+    const glowMats = [];
+    // promote to MeshPhysicalMaterial (keeps every glTF map) so the surface gets a wet clearcoat film
+    const promote = (src) => {
+      if (!(src.isMeshStandardMaterial && !src.isMeshPhysicalMaterial)) return src.clone();
+      const p = new THREE.MeshPhysicalMaterial();
+      THREE.MeshStandardMaterial.prototype.copy.call(p, src);
+      p.defines = { STANDARD: '', PHYSICAL: '' };
+      return p;
+    };
     const reskin = (src) => {
       if (!src) return src;
       let m = cache.get(src);
       if (m) return m;
-      const isVisor = src.name === 'Vanguard_VisorMat';
-      if (!isVisor && src.isMeshStandardMaterial && !src.isMeshPhysicalMaterial) {
-        // promote to MeshPhysicalMaterial (keeps every glTF map) so the armour gets a wet clearcoat film
-        m = new THREE.MeshPhysicalMaterial();
-        THREE.MeshStandardMaterial.prototype.copy.call(m, src);
-        m.defines = { STANDARD: '', PHYSICAL: '' };
-      } else {
-        m = src.clone();
+      if (custom) {
+        // Authored variant: map / normalMap / emissive / emissiveMap / colour / roughness / metalness
+        // are left exactly as painted. Only a rain film + reflection calibration is layered on
+        // (scalars only — the bolted-on gear and pustule meshes carry no UVs for extra maps).
+        m = promote(src);
+        if (m.isMeshPhysicalMaterial && !(m.clearcoat > wet.coat)) {
+          m.clearcoat = wet.coat;
+          m.clearcoatRoughness = wet.coatRough;
+        }
+        if ('envMapIntensity' in m) m.envMapIntensity = wet.env;
+        const e = m.emissive;
+        if (e && m.emissiveIntensity > 0 && (m.emissiveMap || e.r + e.g + e.b > 0.01)) {
+          glowMats.push({ mat: m, base: m.emissiveIntensity }); // pustules / amber visor / toxic visor
+        } else if (src.name === 'VanguardBodyMat' || (!bodyMat && m.map)) {
+          bodyMat = m;
+        }
+        m.transparent = false;
+        m.opacity = 1;
+        m.depthWrite = true;
+        cache.set(src, m);
+        mats.push(m);
+        return m;
       }
+      const isVisor = src.name === 'Vanguard_VisorMat';
+      m = isVisor ? src.clone() : promote(src);
       if (isVisor) {
         // near-black smoked glass: mirror-wet between rough, raised fracture lines
         if (m.color) m.color.setHex(0x06080a);
@@ -1131,9 +1203,12 @@ export class ZombieManager {
 
     // ---- animation ----
     const mixer = new THREE.AnimationMixer(model);
-    const clips = (clone.animations && clone.animations.length ? clone.animations : this.assets.soldier.animations) || [];
+    const clips = (clone.animations && clone.animations.length
+      ? clone.animations : this.assets.soldier && this.assets.soldier.animations) || [];
     const act = (n) => {
-      const c = THREE.AnimationClip.findByName(clips, n);
+      // exact name first; Blender re-exports may decorate it ('Armature|Walk', 'walk.001')
+      const re = new RegExp(`(^|[^a-z])${n}([^a-z]|$)`, 'i');
+      const c = THREE.AnimationClip.findByName(clips, n) || clips.find((x) => re.test(x.name || '')) || null;
       return c ? mixer.clipAction(c) : null;
     };
     const idle = act('Idle'), walk = act('Walk'), run = act('Run');
@@ -1145,9 +1220,14 @@ export class ZombieManager {
     return {
       type, root, tilt,
       soldier: true,
+      custom, variantKey,
       joints: {}, jointList: [],
       hit, mats, eyes: [], sacs: [], sacMat: null,
       bodyMat, visorMat, visorGlow: visor[1],
+      glowMats,
+      bodyTint: custom
+        ? (bodyMat && bodyMat.color ? bodyMat.color.clone() : null)
+        : new THREE.Color(SOLDIER_TINT[type]),
       shadow, shadowMat, shadowBase,
       body: B, unitH, lieY: 0.13 * hk,
       transparent: false,
@@ -1186,8 +1266,12 @@ export class ZombieManager {
       rig.shadow.scale.set(rig.shadowBase, 1, rig.shadowBase);
     }
     // per-spawn grime variation + archetype visor glow
-    if (rig.bodyMat && rig.bodyMat.color) rig.bodyMat.color.setHex(SOLDIER_TINT[type]).multiplyScalar(rnd(0.8, 1.0));
+    //   (authored variants only get a slight exposure wobble around their painted albedo tint)
+    if (rig.bodyMat && rig.bodyMat.color && rig.bodyTint) {
+      rig.bodyMat.color.copy(rig.bodyTint).multiplyScalar(rig.custom ? rnd(0.88, 1.0) : rnd(0.8, 1.0));
+    }
     if (rig.visorMat && rig.visorMat.emissive) rig.visorMat.emissiveIntensity = rig.visorGlow;
+    for (let i = 0; i < rig.glowMats.length; i++) rig.glowMats[i].mat.emissiveIntensity = rig.glowMats[i].base;
 
     S.runW = type === 'runner' ? 1 : 0;
     // broken-neck asymmetry: head lolls hard to one side, torso sags the other way,
@@ -1281,6 +1365,10 @@ export class ZombieManager {
 
     const z0 = {
       id, type, cfg, rig,
+      voiceId: id,            // stable throat identity for soundEngine.playZombieSound(.., variant)
+      aggro: false,           // first-sight vocal fired?
+      aggroT: rnd(0.15, 0.9), // reaction delay once the player is inside AGGRO_RANGE
+      stepT: rnd(0, 0.3),
       position: rig.root.position,
       showcase: !!showcase,
       alive: true,
@@ -1313,31 +1401,39 @@ export class ZombieManager {
     this.byId.set(id, z0);
     this._targetsDirty = true;
 
-    if (type === 'brute' && !showcase) this._zsound('brute', 12);
+    if (type === 'brute' && !showcase) this._zsound('brute', 12, id);
     return z0;
   }
 
   _pickSpawn(env, px, pz, out) {
     const pts = env && env.spawnPoints;
     if (pts && pts.length) {
-      let chosen = null, seen = 0, far = null, farD = -1;
+      // Expanded 80 m sector: prefer points out of sight (>14 m) but inside a 46 m engagement band,
+      // so the horde arrives from the shadows instead of trekking the whole boulevard.
+      let near = null, nearSeen = 0, any = null, anySeen = 0, far = null, farD = -1;
       for (let i = 0; i < pts.length; i++) {
         const p = pts[i];
         const d2 = (p.x - px) * (p.x - px) + (p.z - pz) * (p.z - pz);
         if (d2 > farD) { farD = d2; far = p; }
         if (d2 > 196) {
-          seen++;
-          if (Math.random() * seen < 1) chosen = p;
+          anySeen++;
+          if (Math.random() * anySeen < 1) any = p;
+          if (d2 < 2116) {
+            nearSeen++;
+            if (Math.random() * nearSeen < 1) near = p;
+          }
         }
       }
-      const p = chosen || far;
+      // one spawn in five still comes from anywhere on the perimeter for long-range variety
+      const p = (near && (!any || Math.random() < 0.8) ? near : any) || far;
       out.set(p.x + rnd(-1.2, 1.2), 0, p.z + rnd(-1.2, 1.2));
     } else {
       const a = Math.random() * Math.PI * 2;
-      out.set(
-        clamp(px + Math.cos(a) * 26, -ARENA_LIMIT, ARENA_LIMIT), 0,
-        clamp(pz + Math.sin(a) * 26, -ARENA_LIMIT, ARENA_LIMIT),
-      );
+      out.set(px + Math.cos(a) * 26, 0, pz + Math.sin(a) * 26);
+      if (!(env && env.resolveCollision)) { // no environment to keep it in bounds
+        out.x = clamp(out.x, -ARENA_LIMIT, ARENA_LIMIT);
+        out.z = clamp(out.z, -ARENA_LIMIT, ARENA_LIMIT);
+      }
     }
     return out;
   }
@@ -1371,9 +1467,11 @@ export class ZombieManager {
     this.nextWaveTimer = 0;
 
     const total = Math.min(8 + Math.floor(n * 3.5 + n * n * 0.15), 90);
-    const brutes = n >= 4 ? Math.min(1 + Math.floor((n - 4) / 3), 5) : 0;
-    const runners = n >= 2 ? Math.round(total * Math.min(0.12 + 0.035 * (n - 2), 0.4)) : 0;
-    const spitters = n >= 3 ? Math.round(total * Math.min(0.08 + 0.02 * (n - 3), 0.2)) : 0;
+    // Every model + voice set is on show from the start: wave 1 = walkers + 2 runners + 1 spitter,
+    // the first brute lumbers in on wave 2.
+    const brutes = n >= 4 ? Math.min(1 + Math.floor((n - 4) / 3), 5) : n >= 2 ? 1 : 0;
+    const runners = n >= 2 ? Math.max(2, Math.round(total * Math.min(0.12 + 0.035 * (n - 2), 0.4))) : 2;
+    const spitters = n >= 3 ? Math.round(total * Math.min(0.08 + 0.02 * (n - 3), 0.2)) : 1;
     const shamblers = Math.max(3, total - runners - spitters - brutes);
 
     const q = this.spawnQueue;
@@ -1387,6 +1485,15 @@ export class ZombieManager {
     }
     // queue is consumed from the end: brutes go in the first 60% so they arrive mid/late wave
     for (let i = 0; i < brutes; i++) q.splice((Math.random() * q.length * 0.6) | 0, 0, 'brute');
+    // opening waves: guarantee the first three arrivals are walker -> runner -> spitter
+    if (n <= 2) {
+      const lead = ['spitter', 'runner', 'shambler']; // popped right-to-left
+      for (let i = 0; i < lead.length; i++) {
+        const at = q.lastIndexOf(lead[i]);
+        if (at >= 0) q.splice(at, 1);
+      }
+      for (let i = 0; i < lead.length; i++) q.push(lead[i]);
+    }
 
     this.maxAlive = Math.min(10 + n * 3, 40);
     this.spawnInterval = Math.max(0.3, 1.5 - 0.09 * n);
@@ -1445,7 +1552,7 @@ export class ZombieManager {
 
   damageZombie(zombieId, damage, hitZone, hitPoint, hitDir) {
     const z = this.byId.get(zombieId);
-    if (!z || !z.alive) return { killed: false, isHeadshot: false, score: 0, zombie: null };
+    if (!z || !z.alive) return { killed: false, isHeadshot: false, score: 0, zombie: null, credits: 0 };
 
     const isHeadshot = hitZone === 'head';
     let dmg = damage;
@@ -1463,7 +1570,12 @@ export class ZombieManager {
       _v2.set(z.position.x + (hitDir ? hitDir.x : 0) * 0.8, 0, z.position.z + (hitDir ? hitDir.z : 0) * 0.8);
       this.vfx.spawnBloodDecal(_v2);
     }
-    return { killed, isHeadshot, score, zombie: z };
+    const credits = killed && !z.showcase ? this._creditsFor(z, isHeadshot) : 0;
+    return { killed, isHeadshot, score, zombie: z, credits };
+  }
+
+  _creditsFor(z, isHead) {
+    return (KILL_CREDITS[VARIANT[z.type]] || 100) + (isHead ? HEADSHOT_CREDITS : 0);
   }
 
   damageRadius(center, radius, maxDamage) {
@@ -1533,7 +1645,7 @@ export class ZombieManager {
     }
     if (this._hurtCd <= 0) {
       this._hurtCd = 0.14;
-      this._zsound('hurt', z._dist || 8);
+      this._zsound('hurt', z._dist || 8, z.voiceId);
     }
     return false;
   }
@@ -1553,6 +1665,9 @@ export class ZombieManager {
     for (let i = 0; i < rig.eyes.length; i++) rig.eyes[i].visible = false;
     // Soldier rigs: the mixer is simply no longer advanced, freezing the last pose for the collapse
     if (rig.soldier && rig.visorMat && rig.visorMat.emissive) rig.visorMat.emissiveIntensity = rig.visorGlow * 0.2;
+    if (rig.glowMats) { // pustules / visor gutter out with the host
+      for (let i = 0; i < rig.glowMats.length; i++) rig.glowMats[i].mat.emissiveIntensity = rig.glowMats[i].base * 0.25;
+    }
 
     if (isHead && z.type !== 'brute') {
       // decapitation: skull bursts, neck stump fountains
@@ -1568,12 +1683,26 @@ export class ZombieManager {
       }
     }
 
-    this._zsound('death', z._dist || 8);
+    const dist = z._dist || 8;
+    if (isHead) this._zsound('headshot_crunch', dist, z.voiceId); // skull crack + splatter
+    this._zsound('death_rattle', dist, z.voiceId);
 
     if (!z.showcase) {
       this.kills++;
       if (isHead) this.headshots++;
       this.aliveCount = Math.max(0, this.aliveCount - 1);
+      if (typeof this.onKill === 'function') {
+        this.onKill({
+          type: VARIANT[z.type],            // 'walker' | 'runner' | 'spitter' | 'brute'
+          headshot: !!isHead,
+          position: z.position.clone(),
+          credits: this._creditsFor(z, isHead),
+          archetype: z.type,                // internal id (matches getState().nearestThreats[].type)
+          id: z.id,
+          score: Math.round(z.cfg.score * (isHead ? 1.5 : 1)),
+          wave: this.wave,
+        });
+      }
       if (z.type === 'brute') {
         this._queueDrop(Math.random() < 0.5 ? 'medkit' : 'grenade', z.position.x, z.position.z);
       } else if (Math.random() < 0.07) {
@@ -1598,6 +1727,17 @@ export class ZombieManager {
 
     this._groanCd -= dt;
     this._hurtCd -= dt;
+    this._aggroCd -= dt;
+    this._stepCd -= dt;
+
+    // distant echoing horde moans rolling down the boulevard while a wave is live
+    if (this.wave > 0 && !this.betweenWaves && this.aliveCount >= 4) {
+      this._hordeT -= dt;
+      if (this._hordeT <= 0) {
+        this._hordeT = rnd(7, 12);
+        this._zsound('horde_ambient', 22);
+      }
+    }
 
     this._director(dt, px, pz, env);
     this._separation();
@@ -1751,7 +1891,7 @@ export class ZombieManager {
       z.actT += dt / cfg.attackDur;
       if (!z.fired && z.actT >= 0.52) {
         z.fired = true;
-        this._zsound('attack', dist);
+        this._zsound('attack', dist, z.voiceId);
         if (z.type === 'brute' && this.vfx) {
           // ground-pound debris where the fists land
           _v2.set(pos.x + Math.sin(z.yaw) * 1.5, 0.05, pos.z + Math.cos(z.yaw) * 1.5);
@@ -1871,12 +2011,44 @@ export class ZombieManager {
     }
 
     // ---------------- vocals ----------------
-    z.groanT -= dt;
-    if (z.groanT <= 0) {
-      z.groanT = rnd(3.5, 10);
-      if (!z.showcase && this._groanCd <= 0 && dist < 30) {
-        this._groanCd = 0.45;
-        this._zsound(z.type === 'brute' ? 'brute' : 'groan', dist);
+    if (!z.showcase) {
+      // first sighting (once per zombie): each archetype announces itself in its own voice
+      if (!z.aggro && dist < AGGRO_RANGE) {
+        z.aggroT -= dt;
+        if (z.aggroT <= 0 && this._aggroCd <= 0) {
+          z.aggro = true;
+          this._aggroCd = 0.3;
+          this._groanCd = Math.max(this._groanCd, 0.6);
+          z.groanT = Math.max(z.groanT, rnd(3, 6));
+          this._zsound(AGGRO_SOUND[z.type], dist, z.voiceId);
+        }
+      }
+
+      // periodic idle / stalking vocal
+      z.groanT -= dt;
+      if (z.groanT <= 0) {
+        const isBrute = z.type === 'brute';
+        z.groanT = isBrute ? rnd(8, 14) : rnd(3.5, 10);
+        if (this._groanCd <= 0 && dist < (isBrute ? 42 : 30)) {
+          this._groanCd = 0.45;
+          let kind = 'groan';
+          if (isBrute) kind = 'brute_roar';
+          else if (z.type === 'spitter') kind = 'spitter_gurgle';
+          else if (z.type === 'runner' && Math.random() < 0.2) kind = 'runner_shriek';
+          this._zsound(kind, dist, z.voiceId);
+        }
+      }
+
+      // wet footfalls of nearby sprinting runners / stomping brutes (rate-limited)
+      if ((z.type === 'runner' || z.type === 'brute') && dist < 14 && z.moveBlend > 0.5) {
+        z.stepT -= dt;
+        if (z.stepT <= 0) {
+          z.stepT = z.type === 'runner' ? rnd(0.24, 0.32) : rnd(0.44, 0.54);
+          if (this._stepCd <= 0) {
+            this._stepCd = 0.1;
+            this._zsound('footstep_wet', dist, z.voiceId);
+          }
+        }
       }
     }
 
@@ -1917,7 +2089,7 @@ export class ZombieManager {
     S.mixer.update(dt);
 
     // ---- attack / spit envelopes ----
-    let raise = 0, slam = 0, armW = SOLDIER_REACH[z.type], elev = -0.4;
+    let raise = 0, slam = 0, armW = SOLDIER_REACH[z.type], elev = -0.4, glowK = 1;
     let hunch = SOLDIER_HUNCH[z.type] + Math.sin(e * 1.3) * 0.03 + (z.type === 'runner' ? 0.1 * mv : 0);
     if (z.state === ST_ATTACK) {
       const a = z.actT;
@@ -1933,6 +2105,13 @@ export class ZombieManager {
       const wind = a < 0.6 ? smooth(a / 0.6) : 0;
       const lunge = a >= 0.6 ? Math.sin(((a - 0.6) / 0.4) * Math.PI) : 0;
       hunch += -0.42 * wind + 0.32 * lunge;
+      glowK = 1 + 0.6 * wind; // pustules flare as the bile builds
+    }
+
+    // ---- authored emissive (toxic pustules / visor): slow sickly pulse around its painted level ----
+    if (rig.glowMats.length && z.type === 'spitter') {
+      const pulse = (0.85 + 0.2 * Math.sin(e * 4.2)) * glowK;
+      for (let i = 0; i < rig.glowMats.length; i++) rig.glowMats[i].mat.emissiveIntensity = rig.glowMats[i].base * pulse;
     }
 
     // world-space character axes (root only ever yaws): R = zombie's left, F = facing
@@ -2220,7 +2399,7 @@ export class ZombieManager {
     p.mesh.scale.setScalar(0.22);
     p.mesh.visible = true;
 
-    this._zsound('spit', dist);
+    this._zsound('spit', dist, z.voiceId);
   }
 
   _updateProjectiles(dt, px, py, pz, env, onPlayerHit) {
@@ -2352,10 +2531,11 @@ export class ZombieManager {
         } else {
           const a = Math.random() * Math.PI * 2;
           const r = rnd(5, 11);
-          _v.set(
-            clamp(px + Math.cos(a) * r, -ARENA_LIMIT + 3, ARENA_LIMIT - 3), 0,
-            clamp(pz + Math.sin(a) * r, -ARENA_LIMIT + 3, ARENA_LIMIT - 3),
-          );
+          _v.set(px + Math.cos(a) * r, 0, pz + Math.sin(a) * r);
+          if (!(env && env.resolveCollision)) { // the environment keeps it inside the expanded arena
+            _v.x = clamp(_v.x, -ARENA_LIMIT + 3, ARENA_LIMIT - 3);
+            _v.z = clamp(_v.z, -ARENA_LIMIT + 3, ARENA_LIMIT - 3);
+          }
         }
         if (env && env.resolveCollision) env.resolveCollision(_v, 0.7);
         this._createDrop(pd.type, _v.x, _v.z, !pd.atPos);
@@ -2434,8 +2614,9 @@ export class ZombieManager {
     this._threatCount = n;
   }
 
-  _zsound(kind, dist) {
-    if (this.sound && this.sound.playZombieSound) this.sound.playZombieSound(kind, dist);
+  /** variant = the zombie's stable voiceId (0 / omitted -> anonymous random throat). */
+  _zsound(kind, dist, variant = 0) {
+    if (this.sound && this.sound.playZombieSound) this.sound.playZombieSound(kind, dist, variant);
   }
 
   getState() {
@@ -2482,5 +2663,8 @@ export class ZombieManager {
     this.headshots = 0;
     this.score = 0;
     this._threatCount = 0;
+    this._aggroCd = 0;
+    this._stepCd = 0;
+    this._hordeT = rnd(5, 9);
   }
 }

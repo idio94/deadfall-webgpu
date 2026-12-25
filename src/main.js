@@ -8,7 +8,7 @@ import { loadModelLibrary } from './engine/assets.js';
 import { createEnvironment } from './world/environment.js';
 import { SoundEngine } from './audio/soundEngine.js';
 import { VFXManager } from './vfx/effects.js';
-import { WeaponSystem, WEAPON_CONFIGS } from './player/weapons.js';
+import { WeaponSystem, WEAPON_CONFIGS, WEAPON_ORDER } from './player/weapons.js';
 import { PlayerController } from './player/controller.js';
 import { ZombieManager } from './entities/zombies.js';
 import { HUD } from './ui/hud.js';
@@ -19,15 +19,27 @@ import { HUD } from './ui/hud.js';
 
 const SETTINGS_KEY = 'deadfall.settings.v2';
 const QUALITY_LEVELS = ['ultra', 'high', 'medium'];
-const WEAPON_ORDER = ['m9', 'm4', 'm870'];
 const DEFAULT_HEADSHOT_MULT = 2.8;
 const LIMB_DAMAGE_MULT = 0.7;
 const DEFAULT_RANGE = 140;
 const SHOWCASE_ZOMBIES_GPU = 7;
 const SHOWCASE_ZOMBIES_FALLBACK = 4;
 const TITLE_FOV = 46;
-const SPAWN_POS = new THREE.Vector3(0, 1.7, 9.5);
+// South end of the 80 m boulevard, facing north (-Z) toward the gantry, cruiser, MRAP and viaduct.
+const SPAWN_POS = new THREE.Vector3(0, 1.7, 22.0);
 const MEDKIT_HEAL = 35;
+const START_CREDITS = 650;
+const WAVE_CLEAR_BASE = 350;
+const WAVE_CLEAR_PER_WAVE = 100;
+const ARMORY_POS = new THREE.Vector3(14.5, 0, 2.5); // fallback when env.armoryPos is absent
+const ARMORY_RANGE = 4.5;
+const ARMOR_PACK = 100;
+const SUPPLIES = [
+  { id: 'ammo', name: 'REFILL ALL AMMO', detail: 'MAGS + RESERVE · ALL OWNED', price: 250 },
+  { id: 'armor', name: 'KEVLAR ARMOR +100', detail: 'ABSORBS 65% OF DAMAGE', price: 400 },
+  { id: 'medkit', name: 'FIELD MEDKIT', detail: 'FULL HEAL', price: 300 },
+  { id: 'throwables', name: 'FRAGS & FLARES', detail: 'RESTOCK TO MAXIMUM', price: 200 },
+];
 const SELF_FRAG_DAMAGE_SCALE = 0.4;
 // The controller owns the SoundEngine reference too; flip this on if hurt grunts are not played by takeDamage().
 const MAIN_PLAYS_HURT_SOUND = false;
@@ -130,10 +142,33 @@ async function boot() {
   controller.setSensitivity(baseSensitivity * settings.sensitivity);
 
   hud.setWeaponNames(WEAPON_ORDER.map((id) => WEAPON_CONFIGS?.[id]?.name || id));
+  hud.setArmoryCatalog(
+    WEAPON_ORDER.map((id, i) => {
+      const c = WEAPON_CONFIGS[id] || {};
+      return {
+        id,
+        slot: c.slot ?? i + 1,
+        name: c.name || id,
+        category: c.category || '',
+        price: c.price || 0,
+        description: c.description || '',
+        damage: (c.damage || 0) * (c.pellets || 1),
+        rpm: c.rpm || 0,
+        magSize: c.magSize || 0,
+      };
+    }),
+    SUPPLIES,
+  );
 
   // ---- shared state -------------------------------------------------------
-  /** @type {'title'|'playing'|'paused'|'gameover'} */
+  /** @type {'title'|'playing'|'paused'|'armory'|'gameover'} */
   let state = 'title';
+  let credits = START_CREDITS;
+  let nearArmory = false;
+  let armoryEquipId = null; // weapon the armory shows as EQUIPPED (the swap animates after resume)
+  const armoryPos = env.armoryPos || ARMORY_POS;
+  const weaponSlots = WEAPON_ORDER.map((id, i) => ({ id, slot: i + 1, name: WEAPON_CONFIGS[id]?.name || id, owned: false }));
+  const ownedWeapons = [];
   let elapsed = 0;
   let lastTime = performance.now();
   let fps = 60;
@@ -318,6 +353,115 @@ async function boot() {
   const noop = () => {};
 
   // --------------------------------------------------------------------------
+  // Economy + Tactical Armory
+  // --------------------------------------------------------------------------
+
+  function refreshOwned() {
+    ownedWeapons.length = 0;
+    for (const slot of weaponSlots) {
+      slot.owned = typeof weapons.isOwned === 'function' ? !!weapons.isOwned(slot.id) : true;
+      if (slot.owned) ownedWeapons.push(slot.id);
+    }
+    return ownedWeapons;
+  }
+
+  function addCredits(amount, popup = true) {
+    amount = Math.round(Number(amount) || 0);
+    if (amount <= 0) return credits;
+    credits += amount;
+    hud.setCredits(credits);
+    if (popup) hud.showCreditGain(amount);
+    return credits;
+  }
+
+  function armorySnapshot() {
+    return {
+      credits,
+      owned: refreshOwned(),
+      equippedId: armoryEquipId,
+      health: controller.health,
+      maxHealth: controller.maxHealth || 100,
+      armor: controller.armor || 0,
+      maxArmor: controller.maxArmor || ARMOR_PACK,
+    };
+  }
+
+  function openArmory() {
+    if (state !== 'playing' || controller.isDead) return false;
+    state = 'armory';
+    lastPauseToggle = performance.now();
+    armoryEquipId = weapons.getState().weaponId ?? null;
+    controller.unlock(); // exitPointerLock() so the buy buttons are clickable
+    hud.showArmory(armorySnapshot());
+    return true;
+  }
+
+  function closeArmory() {
+    if (state !== 'armory') return false;
+    state = 'playing';
+    lastPauseToggle = performance.now();
+    lastTime = performance.now();
+    hud.hideArmory();
+    tryLock();
+    return true;
+  }
+
+  function toggleArmory() {
+    return state === 'armory' ? closeArmory() : openArmory();
+  }
+
+  function buyResult(ok, message) {
+    if (ok) (sound.playBuySuccess || sound.playPickup)?.call(sound);
+    else (sound.playBuyDenied || sound.playEmptyClick)?.call(sound);
+    hud.setCredits(credits);
+    hud.setArmoryMessage(message, ok ? 'ok' : 'denied');
+    if (state === 'armory') hud.updateArmory(armorySnapshot());
+    return ok;
+  }
+
+  function buyWeapon(id) {
+    const cfg = WEAPON_CONFIGS[id];
+    if (!cfg || !WEAPON_ORDER.includes(id)) return buyResult(false, 'ITEM UNAVAILABLE');
+    if (weapons.isOwned(id)) {
+      // Already owned: equip for free.
+      weapons.switchWeapon(id);
+      armoryEquipId = id;
+      sound.playFlashlightClick?.();
+      hud.setArmoryMessage(`${cfg.name} EQUIPPED`, 'ok');
+      hud.updateArmory(armorySnapshot());
+      return true;
+    }
+    const price = cfg.price || 0;
+    if (credits < price) return buyResult(false, `INSUFFICIENT CREDITS — NEED $${price - credits} MORE`);
+    if (!weapons.unlockWeapon(id, true)) return buyResult(false, 'ITEM UNAVAILABLE');
+    credits -= price;
+    armoryEquipId = id;
+    return buyResult(true, `${cfg.name} ACQUIRED  ·  -$${price}`);
+  }
+
+  function buySupply(id) {
+    const item = SUPPLIES.find((s) => s.id === id);
+    if (!item) return buyResult(false, 'ITEM UNAVAILABLE');
+    // Never charge for something that would do nothing.
+    if (id === 'armor' && (controller.armor || 0) >= (controller.maxArmor || ARMOR_PACK)) return buyResult(false, 'KEVLAR ALREADY AT MAXIMUM');
+    if (id === 'medkit' && controller.health >= (controller.maxHealth || 100)) return buyResult(false, 'HEALTH ALREADY FULL');
+    if (credits < item.price) return buyResult(false, `INSUFFICIENT CREDITS — NEED $${item.price - credits} MORE`);
+
+    if (id === 'ammo') weapons.refillAllAmmo();
+    else if (id === 'armor') controller.addArmor(ARMOR_PACK);
+    else if (id === 'medkit') controller.healFull();
+    else if (id === 'throwables') weapons.restockThrowables();
+    credits -= item.price;
+    return buyResult(true, `${item.name}  ·  -$${item.price}`);
+  }
+
+  /** kind: 'weapon' | 'supply'. Only valid mid-run (armory open, or via the diagnostics API while playing). */
+  function handleArmoryBuy(kind, id) {
+    if ((state !== 'armory' && state !== 'playing') || controller.isDead) return false;
+    return kind === 'weapon' ? buyWeapon(id) : buySupply(id);
+  }
+
+  // --------------------------------------------------------------------------
   // State transitions
   // --------------------------------------------------------------------------
 
@@ -360,7 +504,12 @@ async function boot() {
     thunderQueue.length = 0;
     resetFx();
 
+    credits = START_CREDITS;
+    nearArmory = false;
+    armoryEquipId = null;
+
     hud.reset();
+    hud.setCredits(credits);
     hud.showGameplay();
     state = 'playing';
     lastPauseToggle = performance.now();
@@ -399,6 +548,11 @@ async function boot() {
   }
 
   function togglePause() {
+    // Escape closes the armory first; it never stacks a pause menu on top of it.
+    if (state === 'armory') {
+      closeArmory();
+      return;
+    }
     // Pointer-lock loss and the ESC key can both report within the same instant.
     if (performance.now() - lastPauseToggle < 300) return;
     if (state === 'playing') pauseGame();
@@ -450,8 +604,22 @@ async function boot() {
   // --------------------------------------------------------------------------
 
   controller.onWeaponSwitch = (index) => {
-    if (state === 'playing') weapons.switchWeapon(index);
+    if (state !== 'playing') return;
+    if (weapons.switchWeapon(index) === false && WEAPON_ORDER[index]) {
+      const cfg = WEAPON_CONFIGS[WEAPON_ORDER[index]];
+      hud.showToast(`${cfg?.name || 'SLOT ' + (index + 1)} LOCKED  ·  [TAB] ARMORY`);
+      sound.playEmptyClick?.();
+    }
   };
+  controller.onWeaponCycle = (dir) => {
+    if (state === 'playing') weapons.cycleWeapon(dir);
+  };
+  zombies.onKill = (info) => {
+    if (state !== 'playing') return;
+    addCredits(info?.credits);
+  };
+  hud.onArmoryBuy = handleArmoryBuy;
+  hud.onArmoryClose = closeArmory;
   controller.onReload = () => {
     if (state === 'playing') weapons.startReload();
   };
@@ -488,6 +656,12 @@ async function boot() {
   let frameFrozen = false;
   window.addEventListener('keydown', (ev) => {
     if (state === 'paused' && (ev.code === 'Escape' || ev.code === 'KeyP')) togglePause();
+    if (ev.code === 'Tab' && (state === 'playing' || state === 'armory')) {
+      ev.preventDefault(); // keep focus off the browser chrome
+      if (!ev.repeat) toggleArmory();
+    } else if (ev.code === 'KeyE' && !ev.repeat && state === 'playing' && nearArmory) {
+      openArmory();
+    }
     if (ev.code === 'F9' && !ev.repeat) {
       frameFrozen = !frameFrozen;
     }
@@ -617,9 +791,16 @@ async function boot() {
       lastWave = z.wave;
     }
     if (z.betweenWaves && !wasBetweenWaves && z.wave > 0) {
-      hud.showBanner('SECTOR CLEAR', 'RESUPPLY — NEXT WAVE INBOUND', 'clear');
+      const bonus = WAVE_CLEAR_BASE + z.wave * WAVE_CLEAR_PER_WAVE;
+      addCredits(bonus);
+      hud.showBanner('SECTOR CLEAR', `+$${bonus} WAVE BONUS — [TAB] ARMORY`, 'clear');
     }
     wasBetweenWaves = !!z.betweenWaves;
+
+    // Armory station proximity (feet on the ground plane).
+    const adx = controller.position.x - armoryPos.x;
+    const adz = controller.position.z - armoryPos.z;
+    nearArmory = !controller.isDead && adx * adx + adz * adz <= ARMORY_RANGE * ARMORY_RANGE;
 
     // Post FX uniforms
     const healthRatio = clamp(controller.health / (controller.maxHealth || 100), 0, 1);
@@ -644,6 +825,11 @@ async function boot() {
       weapon: weapons.getState(),
       zombies: { ...z, nearestThreats: relThreats },
       heading: Math.atan2(_dir.x, -_dir.z),
+      credits,
+      armor: controller.armor || 0,
+      ownedWeapons: refreshOwned(),
+      nearArmory,
+      weaponSlots,
     });
   }
 
@@ -695,7 +881,9 @@ async function boot() {
       return;
     }
 
-    if (state !== 'paused') {
+    // Pause menu and armory both freeze the simulation on one last rendered frame.
+    const frozen = state === 'paused' || state === 'armory';
+    if (!frozen) {
       pausedRendered = false;
       elapsed += dt;
       updateThunder(dt);
@@ -711,7 +899,7 @@ async function boot() {
     // On slow CPU software WebGL2 (>100ms/frame), yield breathing room so Chromium's compositor
     // and UI stay responsive; on real hardware GPUs (<100ms), stay locked to uncapped rAF.
     const renderMs = performance.now() - t0;
-    if (state === 'paused') {
+    if (frozen) {
       loopHandle = setTimeout(() => {
         loopHandle = requestAnimationFrame(frame);
       }, 120);
@@ -734,6 +922,13 @@ async function boot() {
     pause: pauseGame,
     resume: resumeGame,
     setOptics,
+    openArmory,
+    closeArmory,
+    /** kind: 'weapon' | 'supply'; id: weapon id or 'ammo' | 'armor' | 'medkit' | 'throwables'. */
+    buy: handleArmoryBuy,
+    addCredits(amount) {
+      return addCredits(amount, false);
+    },
     switchWeapon(idx) {
       weapons.switchWeapon(idx);
       return weapons.getState();
@@ -752,6 +947,11 @@ async function boot() {
         shotsFired: stats.shotsFired,
         shotsHit: stats.shotsHit,
         accuracy: stats.shotsFired > 0 ? stats.shotsHit / stats.shotsFired : 0,
+        credits,
+        armor: controller.armor || 0,
+        ownedWeapons: [...refreshOwned()],
+        nearArmory,
+        armoryOpen: state === 'armory',
         player: controller.getState(),
         weapon: weapons.getState(),
         zombies: zombies.getState(),

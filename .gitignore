@@ -1,6 +1,12 @@
 node_modules/
 dist/
+__pycache__/
+*.pyc
+public/models/fps_guns_raw/
+public/textures/_raw_*.png
 tools/pov_*.png
+tools/preview_*.png
 tools/_fps_*.jpg
+tools/_hero_*.jpg
 .DS_Store
 *.log

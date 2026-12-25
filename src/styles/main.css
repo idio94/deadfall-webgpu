@@ -16,6 +16,8 @@
   --olive: #8c9b5e;
   --crimson: #c9323b;
   --crimson-deep: #7d1319;
+  --emerald: #7fd3a0;
+  --kevlar: #5ab8e0;
   --f-display: 'Oswald', 'Arial Narrow', sans-serif;
   --f-ui: 'Rajdhani', 'Segoe UI', sans-serif;
   --f-mono: 'JetBrains Mono', ui-monospace, Menlo, monospace;
@@ -434,27 +436,101 @@ body.low-health #fx-lowhealth { animation: heartbeat 1.05s infinite; }
   position: absolute;
   right: 0;
   bottom: 100%;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   display: flex;
-  gap: 14px;
-  opacity: 0;
+  gap: 4px;
+  opacity: 0.5;
   transition: opacity 0.45s ease;
 }
 #weapon-strip.show { opacity: 1; transition-duration: 0.16s; }
+/* Six numeric chips: active = amber underline, locked = barely there. */
 .slot {
   display: flex;
-  align-items: baseline;
-  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  padding: 0 0 3px;
+  border-bottom: 1px solid rgba(236, 233, 222, 0.22);
   font-family: var(--f-mono);
   font-size: 9px;
   font-weight: 500;
-  letter-spacing: 0.2em;
+  line-height: 1;
   white-space: nowrap;
-  color: rgba(236, 233, 222, 0.4);
+  color: rgba(236, 233, 222, 0.62);
+  transition: opacity 0.2s, border-color 0.2s;
 }
-.slot b { font-weight: 500; color: rgba(236, 233, 222, 0.28); }
-.slot.active { color: #f4f1e8; }
+.slot b { font-weight: 500; }
+.slot.locked { opacity: 0.28; border-bottom-color: transparent; }
+.slot.active { color: #f4f1e8; border-bottom-color: var(--amber); }
 .slot.active b { color: var(--amber); }
+
+/* ---- Credits (top left, under the wave readout) ---- */
+#credits-row {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-top: 6px;
+  font-family: var(--f-mono);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.credits-value {
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  color: var(--emerald);
+  background: linear-gradient(90deg, var(--emerald) 0%, #cfc06a 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  text-shadow: none;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85));
+}
+.credits-tag { font-size: 8px; letter-spacing: 0.24em; color: rgba(236, 233, 222, 0.38); }
+.credit-pop { font-size: 10px; letter-spacing: 0.14em; color: var(--amber); opacity: 0; }
+.credit-pop.show { animation: credit-pop 1.5s ease-out forwards; }
+
+@keyframes credit-pop {
+  0%   { opacity: 0; transform: translateY(5px); }
+  12%  { opacity: 1; transform: none; }
+  70%  { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-4px); }
+}
+
+/* ---- Kevlar bar (only rendered while armor > 0) ---- */
+.bar-armor { display: none; height: 2px; }
+.bar-armor.active { display: block; }
+#armor-fill { background: var(--kevlar); box-shadow: 0 0 6px rgba(90, 184, 224, 0.45); }
+
+/* ---- Armory interact badge (centre-bottom, near the station only) ---- */
+#interact-badge {
+  position: absolute;
+  left: 50%;
+  bottom: 17%;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 12px 4px 8px;
+  font-family: var(--f-mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.3em;
+  color: rgba(242, 239, 230, 0.9);
+  white-space: nowrap;
+  background: rgba(10, 12, 13, 0.42);
+  border: 1px solid rgba(220, 216, 204, 0.14);
+  box-shadow: inset 2px 0 0 var(--emerald);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  opacity: 0;
+  transform: translate(-50%, 6px);
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+#interact-badge.show { opacity: 1; transform: translate(-50%, 0); }
+#interact-badge kbd { color: var(--emerald); border-color: rgba(127, 211, 160, 0.45); }
+#interact-badge em { margin-left: 8px; font-style: normal; font-size: 8px; letter-spacing: 0.24em; color: rgba(236, 233, 222, 0.42); }
+
+#hud.armory-open { opacity: 0.22; transition: opacity 0.2s; }
 
 /* ==========================================================================
    Screens (title / pause / game over)
@@ -703,6 +779,178 @@ input[type='range']::-moz-range-thumb { width: 8px; height: 18px; background: va
 .aar-score { border-bottom: 0; padding-top: 12px; }
 .aar-score span { color: var(--amber); }
 .aar-score b { font-size: 44px; font-weight: 600; color: var(--amber); }
+
+/* ==========================================================================
+   Tactical Armory (buy menu) — dark frosted glass over the frozen scene
+   ========================================================================== */
+
+#armory-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(214, 161, 60, 0.07) 0%, rgba(214, 161, 60, 0) 55%),
+    rgba(5, 7, 8, 0.6);
+  backdrop-filter: blur(16px) saturate(0.75);
+  -webkit-backdrop-filter: blur(16px) saturate(0.75);
+  animation: screen-in 0.22s ease-out;
+}
+
+.armory-frame {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(1120px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  padding: 22px 26px 18px;
+  background: linear-gradient(180deg, rgba(20, 23, 24, 0.82) 0%, rgba(10, 12, 13, 0.86) 100%);
+  border: 1px solid var(--panel-line);
+  border-top: 2px solid var(--amber);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  animation: armory-in 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes armory-in { from { opacity: 0; transform: translateY(10px) scale(0.99); } to { opacity: 1; transform: none; } }
+
+.armory-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--panel-line);
+}
+.armory-title { display: flex; flex-direction: column; gap: 4px; }
+.armory-kicker { font-family: var(--f-mono); font-size: 10px; font-weight: 500; letter-spacing: 0.34em; color: var(--amber); }
+.armory-title h2 {
+  margin: 0;
+  font-family: var(--f-display);
+  font-size: clamp(24px, 4vh, 34px);
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.2em;
+  color: #f4f1e8;
+}
+.armory-head-right { display: flex; align-items: flex-end; gap: 22px; }
+.armory-wallet { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+.armory-wallet-label { font-family: var(--f-mono); font-size: 9px; font-weight: 500; letter-spacing: 0.26em; color: var(--dim); }
+.armory-credits { font-family: var(--f-mono); font-size: 24px; font-weight: 700; line-height: 1; letter-spacing: 0.06em; color: var(--emerald); }
+.armory-resume {
+  appearance: none;
+  padding: 9px 14px 8px;
+  font-family: var(--f-mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.24em;
+  color: rgba(236, 233, 222, 0.72);
+  background: rgba(220, 216, 204, 0.05);
+  border: 1px solid rgba(220, 216, 204, 0.22);
+  border-radius: 0;
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s, background-color 0.12s;
+}
+.armory-resume:hover { color: #f4f1e8; border-color: var(--amber); background: rgba(214, 161, 60, 0.12); }
+
+.armory-section { margin-top: 2px; font-family: var(--f-mono); font-size: 9px; font-weight: 500; letter-spacing: 0.34em; color: var(--dim); }
+
+.armory-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.armory-supplies { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+
+/* ---- Weapon card ---- */
+.wcard,
+.scard {
+  position: relative;
+  background: linear-gradient(180deg, rgba(34, 38, 39, 0.5) 0%, rgba(16, 18, 19, 0.56) 100%);
+  border: 1px solid rgba(216, 212, 200, 0.1);
+  transition: border-color 0.15s, background-color 0.15s, transform 0.15s;
+}
+.wcard { display: flex; flex-direction: column; gap: 8px; padding: 13px 14px 14px; }
+.wcard:hover,
+.scard:hover { border-color: rgba(216, 212, 200, 0.26); }
+.wcard.owned { box-shadow: inset 2px 0 0 rgba(140, 155, 94, 0.7); }
+.wcard.equipped { border-color: rgba(214, 161, 60, 0.55); box-shadow: inset 2px 0 0 var(--amber); }
+.wcard-top { display: flex; align-items: center; justify-content: space-between; }
+.wcard-slot { font-family: var(--f-display); font-size: 22px; font-weight: 500; line-height: 1; color: rgba(236, 233, 222, 0.24); }
+.wcard.owned .wcard-slot { color: rgba(236, 233, 222, 0.6); }
+.wcard.equipped .wcard-slot { color: var(--amber); }
+.wcard-cat {
+  padding: 2px 7px 1px;
+  font-family: var(--f-mono);
+  font-size: 8px;
+  font-weight: 500;
+  letter-spacing: 0.24em;
+  color: rgba(236, 233, 222, 0.7);
+  border: 1px solid rgba(220, 216, 204, 0.2);
+}
+.wcard-name { margin: 0; font-family: var(--f-display); font-size: 19px; font-weight: 500; line-height: 1.1; letter-spacing: 0.1em; color: #f4f1e8; }
+.wcard-desc { margin: 0; min-height: 2.6em; font-size: 12px; font-weight: 500; line-height: 1.3; color: var(--dim); }
+.wcard-stats { display: flex; flex-direction: column; gap: 5px; margin: 2px 0 4px; }
+.stat { display: grid; grid-template-columns: 30px 1fr 30px; align-items: center; gap: 8px; font-family: var(--f-mono); font-size: 8px; font-weight: 500; letter-spacing: 0.18em; color: var(--dim); }
+.stat-bar { display: block; height: 3px; background: rgba(241, 234, 217, 0.1); overflow: hidden; }
+.stat-bar i { display: block; width: 100%; height: 100%; background: linear-gradient(90deg, var(--amber-dim), var(--amber)); transform-origin: left center; }
+.stat-value { text-align: right; letter-spacing: 0.06em; color: rgba(236, 233, 222, 0.78); }
+
+/* ---- Supply card ---- */
+.scard { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 10px 10px 13px; }
+.scard-text { min-width: 0; }
+.scard-name { margin: 0; font-family: var(--f-display); font-size: 13px; font-weight: 500; letter-spacing: 0.14em; color: #f4f1e8; }
+.scard-detail { margin: 2px 0 0; font-family: var(--f-mono); font-size: 8px; font-weight: 500; letter-spacing: 0.14em; color: var(--dim); }
+.scard .card-btn { width: auto; min-width: 66px; margin-top: 0; padding: 8px 10px 7px; }
+
+/* ---- Buy / equip button ---- */
+.card-btn {
+  appearance: none;
+  width: 100%;
+  margin-top: auto;
+  padding: 9px 10px 8px;
+  font-family: var(--f-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  color: var(--char-0);
+  background: var(--amber);
+  border: 1px solid var(--amber);
+  border-radius: 0;
+  cursor: pointer;
+  transition: background-color 0.12s, color 0.12s, border-color 0.12s, opacity 0.12s;
+}
+.card-btn:hover:not(:disabled) { background: #e8b655; border-color: #e8b655; }
+.card-btn:active:not(:disabled) { transform: translateY(1px); }
+.wcard.owned .card-btn { color: var(--bone); background: rgba(220, 216, 204, 0.06); border-color: rgba(220, 216, 204, 0.32); }
+.wcard.owned .card-btn:hover:not(:disabled) { color: #f4f1e8; background: rgba(214, 161, 60, 0.16); border-color: var(--amber); }
+.wcard.equipped .card-btn { color: var(--amber); background: transparent; border-color: rgba(214, 161, 60, 0.4); cursor: default; }
+.unaffordable .card-btn,
+.unaffordable .card-btn:hover:not(:disabled) { color: rgba(236, 233, 222, 0.42); background: rgba(220, 216, 204, 0.04); border-color: rgba(220, 216, 204, 0.12); cursor: not-allowed; }
+.wcard.unaffordable { opacity: 0.72; }
+.scard.maxed .card-btn,
+.scard.maxed .card-btn:hover:not(:disabled) { color: var(--olive); background: transparent; border-color: rgba(140, 155, 94, 0.4); cursor: default; }
+
+.armory-msg { min-height: 12px; font-family: var(--f-mono); font-size: 10px; font-weight: 500; letter-spacing: 0.24em; text-align: center; color: var(--dim); opacity: 0; }
+.armory-msg.show { animation: armory-msg 2.6s ease-out forwards; }
+.armory-msg.ok { color: var(--emerald); }
+.armory-msg.denied { color: var(--crimson); }
+@keyframes armory-msg { 0% { opacity: 0; } 8% { opacity: 1; } 75% { opacity: 1; } 100% { opacity: 0; } }
+
+@media (max-width: 900px) {
+  .armory-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .armory-supplies { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .armory-head { flex-direction: column; align-items: flex-start; }
+}
+@media (max-height: 760px) {
+  .armory-frame { gap: 9px; padding: 16px 20px 14px; }
+  .wcard { gap: 6px; padding: 10px 12px 11px; }
+  .wcard-desc { display: none; }
+}
+@media (max-width: 520px) {
+  #armory-overlay { padding: 8px; }
+  .armory-grid,
+  .armory-supplies { grid-template-columns: 1fr; }
+  .credits-tag { display: none; }
+}
 
 /* ==========================================================================
    Small viewports

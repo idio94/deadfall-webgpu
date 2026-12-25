@@ -29,8 +29,20 @@ const BASE_MODEL_PATHS = {
   servicePistol: './models/service_pistol/service_pistol_1k.gltf',
   rifle762: './models/bolt_action_rifle_7_62/bolt_action_rifle_7_62_1k.gltf',
   fpsPistol: './models/fps_pistol.glb',
+  fpsMp7: './models/fps_mp7.glb',
   fpsRifle: './models/fps_rifle.glb',
   fpsShotgun: './models/fps_shotgun.glb',
+  fpsLmg: './models/fps_lmg.glb',
+  fpsDmr: './models/fps_dmr.glb',
+  zombieWalker: './models/zombie_walker.glb',
+  zombieRunner: './models/zombie_runner.glb',
+  zombieBrute: './models/zombie_brute.glb',
+  zombieSpitter: './models/zombie_spitter.glb',
+  heroPoliceCruiser: './models/hero_props/hero_police_cruiser.glb',
+  heroMrapConvoy: './models/hero_props/hero_mrap_convoy.glb',
+  heroBurntSedan: './models/hero_props/hero_burnt_sedan.glb',
+  heroArmoryStation: './models/hero_props/hero_armory_station.glb',
+  heroTrafficGantry: './models/hero_props/hero_traffic_gantry.glb',
 };
 
 const LIGHTMAP_URLS = {
@@ -55,9 +67,17 @@ const NO_CAST_SHADOW = new Set([
   'servicePistol',
   'rifle762',
   'fpsPistol',
+  'fpsMp7',
   'fpsRifle',
   'fpsShotgun',
+  'fpsLmg',
+  'fpsDmr',
   'heroShotgun',
+  'heroPoliceCruiser',
+  'heroMrapConvoy',
+  'heroBurntSedan',
+  'heroArmoryStation',
+  'heroTrafficGantry',
   'ammoBox',
   'medicalBox',
   'militaryCrate',
@@ -190,11 +210,13 @@ export async function loadModelLibrary(onProgress) {
   const lightmaps = {};
   let done = 0;
 
+const RIGGED_KEYS = new Set(['soldier', 'zombieWalker', 'zombieRunner', 'zombieBrute', 'zombieSpitter']);
+
   const modelPromise = Promise.all(
     entries.map(async ([key, url]) => {
       try {
         const gltf = await gltfLoader.loadAsync(url);
-        if (key === 'soldier') {
+        if (RIGGED_KEYS.has(key)) {
           gltf.scene.updateMatrixWorld(true);
           gltf.scene.traverse((obj) => {
             if (!obj.isMesh) return;
@@ -202,10 +224,10 @@ export async function loadModelLibrary(onProgress) {
             obj.receiveShadow = true;
             obj.frustumCulled = false;
           });
-          models.soldier = {
+          models[key] = {
             scene: gltf.scene,
             animations: gltf.animations || [],
-            isHeroOverride: Boolean(heroSlots.zombie),
+            isHeroOverride: key === 'soldier' && Boolean(heroSlots.zombie),
           };
         } else if (key === 'sectorShell') {
           gltf.scene.updateMatrixWorld(true);
@@ -309,16 +331,29 @@ export async function loadModelLibrary(onProgress) {
     return root;
   }
 
-  function cloneSoldier() {
-    if (!models.soldier) return null;
-    const root = SkeletonUtils.clone(models.soldier.scene);
+  const ZOMBIE_KEY_MAP = {
+    walker: 'zombieWalker',
+    runner: 'zombieRunner',
+    brute: 'zombieBrute',
+    spitter: 'zombieSpitter',
+  };
+
+  function cloneZombie(type = 'walker') {
+    const key = ZOMBIE_KEY_MAP[type] || 'soldier';
+    const entry = models[key] || models.soldier;
+    if (!entry || !entry.scene) return null;
+    const root = SkeletonUtils.clone(entry.scene);
     root.traverse((obj) => {
       if (!obj.isMesh) return;
       obj.castShadow = false;
       obj.receiveShadow = true;
       obj.frustumCulled = false;
     });
-    return { root, animations: models.soldier.animations };
+    return { root, animations: entry.animations || [], variantKey: models[key] ? key : 'soldier' };
+  }
+
+  function cloneSoldier() {
+    return cloneZombie('walker');
   }
 
   return {
@@ -329,6 +364,7 @@ export async function loadModelLibrary(onProgress) {
     sectorShell: models.sectorShell || null,
     cloneProp,
     cloneViewmodel,
+    cloneZombie,
     cloneSoldier,
     loadedCount: Object.values(models).filter(Boolean).length,
     totalCount: entries.length,

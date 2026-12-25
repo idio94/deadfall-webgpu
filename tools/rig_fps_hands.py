@@ -27,16 +27,22 @@ TOOLS = os.path.join(ROOT, 'tools')
 MODELS = os.path.join(ROOT, 'public', 'models')
 HDR = os.path.join(ROOT, 'public', 'textures', 'industrial_sunset_02_puresky_2k.hdr')
 
-WEAPONS = ('pistol', 'rifle', 'shotgun')
+WEAPONS = ('pistol', 'rifle', 'shotgun', 'mp7', 'lmg', 'dmr')
 HIPFIRE = {  # Three.js camera-space weapon offsets + subtle inward stance yaw (rad)
     'pistol': ((0.102, -0.098, -0.405), 0.11),
     'rifle': ((0.115, -0.155, -0.285), 0.05),
     'shotgun': ((0.112, -0.146, -0.295), 0.05),
+    'mp7': ((0.108, -0.132, -0.335), 0.07),
+    'lmg': ((0.128, -0.168, -0.305), 0.04),
+    'dmr': ((0.118, -0.158, -0.290), 0.05),
 }
 HAND_SCALE = {
     'pistol': 0.85,
     'rifle': 0.92,
     'shotgun': 0.90,
+    'mp7': 0.88,
+    'lmg': 0.93,
+    'dmr': 0.91,
 }
 ROUGHNESS, METALLIC = 0.86, 0.04
 MIN_WEIGHT = 0.12
@@ -108,6 +114,34 @@ GRIPS = {
         'Left': _left((1.28, 1.45, 1.22), (0.72, 0.35, 0.50, 0.40),
                       (0.94, 0.30, -0.02), (-0.18, 0.0, -0.98), (0.62, 0.045, 0.008),
                       forearm=(-0.52, -0.56, -0.64)),
+    },
+    'mp7': {
+        'Right': dict(
+            anchor='rightGrip',
+            curls=dict(Index=(0.35, 0.45, 0.30), Middle=(1.08, 1.25, 0.98),
+                       Ring=(1.12, 1.25, 0.98), Pinky=(1.15, 1.25, 0.92)),
+            thumb=(0.82, 0.58, 0.52, 0.48),
+            fingers=(0.0, 0.97, -0.24), back=(1.0, 0.0, 0.0),
+            forearm=(0.48, -0.60, -0.64), palm=(0.66, 0.024, -0.008),
+        ),
+        # vertical foregrip wrap on the MP7 front grip
+        'Left': _left((1.15, 1.32, 1.05), (0.55, 0.40, 0.35, 0.25),
+                      (0.22, 0.92, -0.22), (-0.95, 0.0, -0.28), (0.64, 0.028, -0.004),
+                      forearm=(-0.54, -0.54, -0.64)),
+    },
+    'lmg': {
+        'Right': _right((0.0, 0.94, -0.34), forearm=(0.45, -0.64, -0.62)),
+        # wide cradle underneath the heavy ribbed M249 polymer handguard
+        'Left': _left((1.05, 1.25, 0.95), (0.52, 0.28, 0.30, 0.25),
+                      (0.85, 0.45, 0.05), (-0.28, 0.0, -0.96), (0.60, 0.040, 0.004),
+                      forearm=(-0.54, -0.56, -0.62)),
+    },
+    'dmr': {
+        'Right': _right((0.0, 0.95, -0.32), forearm=(0.45, -0.64, -0.62)),
+        # smooth precision support cradle under the long M-LOK handguard
+        'Left': _left((0.98, 1.18, 0.92), (0.50, 0.26, 0.28, 0.22),
+                      (0.82, 0.50, 0.08), (-0.34, 0.0, -0.94), (0.60, 0.036, 0.0),
+                      forearm=(-0.52, -0.58, -0.62)),
     },
 }
 
@@ -652,9 +686,12 @@ def render_pov(weapon):
 
 
 def main():
+    import sys
     with open(os.path.join(TOOLS, 'fps_anchors.json')) as fh:
         anchors_all = json.load(fh)
-    for weapon in WEAPONS:
+    cli = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
+    targets = cli if cli else WEAPONS
+    for weapon in targets:
         build(weapon, anchors_all)
 
 

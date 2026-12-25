@@ -12,9 +12,29 @@ const PICKUP_TEXT = {
   grenade: 'ORDNANCE ACQUIRED',
 };
 
+const WEAPON_SLOTS = 6;
+const CATEGORY_LABELS = {
+  sidearm: 'SIDEARM',
+  smg: 'SMG',
+  rifle: 'CARBINE',
+  shotgun: 'SHOTGUN',
+  lmg: 'LMG',
+  sniper: 'MARKSMAN',
+};
+
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const pad = (n, len = 2) => String(Math.max(0, Math.floor(n))).padStart(len, '0');
+const money = (n) => `$${Math.max(0, Math.round(Number(n) || 0)).toLocaleString('en-US')}`;
+
+/** Tiny DOM builder: h('div', 'cls', 'text') or h('div', 'cls', [children]). */
+function h(tag, className = '', content = null) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (Array.isArray(content)) el.append(...content.filter(Boolean));
+  else if (content !== null && content !== undefined) el.textContent = String(content);
+  return el;
+}
 
 function wrapPi(a) {
   a = (a + Math.PI) % (Math.PI * 2);
@@ -56,7 +76,10 @@ export class HUD {
     this.onQuality = null; // (level: 'ultra'|'high'|'medium')
     this.onSensitivity = null; // (multiplier: number)
     this.onMute = null; // (muted: boolean)
+    this.onArmoryBuy = null; // (kind: 'weapon'|'supply', id: string)
+    this.onArmoryClose = null;
 
+    this.armoryOpen = false;
     this.quality = 'high';
     this.muted = false;
     this.ready = false;
@@ -121,7 +144,6 @@ export class HUD {
       aarAccuracy: $('aar-accuracy'),
       aarScore: $('aar-score'),
     };
-    this.slots = Array.from(document.querySelectorAll('#weapon-strip .slot'));
     this.qualityButtons = Array.from(document.querySelectorAll('[data-quality]'));
 
     this._gap = -1;
@@ -130,13 +152,169 @@ export class HUD {
     this._reload = -1;
     this._health = -1;
     this._stamina = -1;
+    this._armor = -1;
+    this._credits = null;
+    this._popSum = 0;
+    this._popAt = 0;
+    this._weaponCards = new Map(); // id -> { root, btn, item }
+    this._supplyCards = new Map(); // id -> { root, btn, item }
 
+    this._buildGameplayExtras();
+    this._buildArmory();
     this._buildCompass();
     this._bindEvents();
     this.setQuality(this.quality);
   }
 
   // ------------------------------------------------------------------ setup
+
+  /** Credits line, kevlar bar, 6-slot strip, armory interact badge (index.html only ships the base HUD). */
+  _buildGameplayExtras() {
+    const e = this.el;
+
+    // Top-left: $credits + [TAB] ARMORY under the wave readout.
+    e.creditsValue = h('span', 'credits-value', '$0');
+    e.creditPop = h('span', 'credit-pop');
+    e.creditsRow = h('div', '', [e.creditsValue, h('span', 'credits-tag', '[TAB] ARMORY'), e.creditPop]);
+    e.creditsRow.id = 'credits-row';
+    $('hud-top')?.appendChild(e.creditsRow);
+
+    // Bottom-left: kevlar bar between health and stamina, only visible while armor > 0.
+    e.armorFill = h('div', 'bar-fill');
+    e.armorFill.id = 'armor-fill';
+    e.armorBar = h('div', 'bar bar-armor', [e.armorFill]);
+    const healthBar = e.healthFill?.parentElement;
+    if (healthBar) healthBar.after(e.armorBar);
+    else $('vitals')?.appendChild(e.armorBar);
+
+    // Bottom-right: compact numeric strip, one chip per weapon slot.
+    this.slots = [];
+    if (e.weaponStrip) {
+      e.weaponStrip.replaceChildren();
+      for (let i = 0; i < WEAPON_SLOTS; i++) {
+        const slot = h('div', 'slot locked', [h('b', '', i + 1)]);
+        slot.dataset.slot = String(i);
+        e.weaponStrip.appendChild(slot);
+        this.slots.push(slot);
+      }
+    }
+
+    // Centre-bottom: interact badge, shown only next to the armory station.
+    e.interact = h('div', '', [h('kbd', '', 'E'), h('span', '', 'QUARANTINE ARMORY'), h('em', '', '· [TAB] ANYTIME')]);
+    e.interact.id = 'interact-badge';
+    e.hud?.appendChild(e.interact);
+
+    // The pause panel's key legend predates the 6-slot arsenal and the armory.
+    for (const kbd of document.querySelectorAll('.controls-grid kbd')) {
+      if (kbd.textContent.trim() !== '1 2 3') continue;
+      kbd.textContent = '1-6';
+      const hint = h('span', '', [h('kbd', '', 'TAB'), document.createTextNode('Armory')]);
+      kbd.closest('.controls-grid')?.appendChild(hint);
+      break;
+    }
+  }
+
+  _buildArmory() {
+    const e = this.el;
+    e.armoryCredits = h('span', 'armory-credits', '$0');
+    e.armoryResume = h('button', 'armory-resume', '[TAB / ESC] RESUME');
+    e.armoryResume.type = 'button';
+    e.armoryGrid = h('div', 'armory-grid');
+    e.armorySupplies = h('div', 'armory-supplies');
+    e.armoryMsg = h('div', 'armory-msg');
+
+    const header = h('header', 'armory-head', [
+      h('div', 'armory-title', [h('span', 'armory-kicker', 'SECTOR 07 //'), h('h2', '', 'TACTICAL ARMORY')]),
+      h('div', 'armory-head-right', [
+        h('div', 'armory-wallet', [h('span', 'armory-wallet-label', 'SUPPLY CREDITS'), e.armoryCredits]),
+        e.armoryResume,
+      ]),
+    ]);
+    const frame = h('div', 'armory-frame', [
+      header,
+      h('div', 'armory-section', 'WEAPONS'),
+      e.armoryGrid,
+      h('div', 'armory-section', 'TACTICAL SUPPLIES'),
+      e.armorySupplies,
+      e.armoryMsg,
+    ]);
+
+    e.armory = h('section', 'hidden', [frame]);
+    e.armory.id = 'armory-overlay';
+    e.armory.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(e.armory);
+
+    e.armoryResume.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.currentTarget.blur?.();
+      this.onArmoryClose?.();
+    });
+    // One delegated listener covers every buy / equip button.
+    e.armory.addEventListener('click', (ev) => {
+      const btn = ev.target instanceof Element ? ev.target.closest('[data-buy]') : null;
+      if (!btn) return;
+      ev.preventDefault();
+      btn.blur?.();
+      this.onArmoryBuy?.(btn.dataset.kind, btn.dataset.buy);
+    });
+    e.armory.addEventListener('contextmenu', (ev) => ev.preventDefault());
+  }
+
+  /**
+   * Build the armory cards once.
+   * weapons: [{ id, slot, name, category, price, description, damage, rpm, magSize }]
+   * supplies: [{ id, name, detail, price }]
+   */
+  setArmoryCatalog(weapons = [], supplies = []) {
+    const e = this.el;
+    if (!e.armoryGrid) return;
+    const stat = (label, ratio, value) => {
+      const fill = h('i');
+      fill.style.transform = `scaleX(${clamp(ratio, 0.04, 1).toFixed(3)})`;
+      return h('div', 'stat', [h('span', 'stat-label', label), h('span', 'stat-bar', [fill]), h('span', 'stat-value', value)]);
+    };
+    const buyButton = (kind, id) => {
+      const btn = h('button', 'card-btn');
+      btn.type = 'button';
+      btn.dataset.kind = kind;
+      btn.dataset.buy = id;
+      return btn;
+    };
+
+    this._weaponCards.clear();
+    e.armoryGrid.replaceChildren();
+    for (const w of weapons) {
+      const btn = buyButton('weapon', w.id);
+      const root = h('article', 'wcard', [
+        h('div', 'wcard-top', [
+          h('span', 'wcard-slot', pad(w.slot)),
+          h('span', 'wcard-cat', CATEGORY_LABELS[w.category] || String(w.category || '').toUpperCase()),
+        ]),
+        h('h3', 'wcard-name', String(w.name || w.id).toUpperCase()),
+        h('p', 'wcard-desc', w.description || ''),
+        h('div', 'wcard-stats', [
+          stat('DMG', Math.sqrt((w.damage || 0) / 200), String(Math.round(w.damage || 0))),
+          stat('RPM', (w.rpm || 0) / 950, String(Math.round(w.rpm || 0))),
+          stat('MAG', Math.sqrt((w.magSize || 0) / 100), String(w.magSize || 0)),
+        ]),
+        btn,
+      ]);
+      e.armoryGrid.appendChild(root);
+      this._weaponCards.set(w.id, { root, btn, item: w });
+    }
+
+    this._supplyCards.clear();
+    e.armorySupplies.replaceChildren();
+    for (const s of supplies) {
+      const btn = buyButton('supply', s.id);
+      const root = h('article', 'scard', [
+        h('div', 'scard-text', [h('h3', 'scard-name', s.name), h('p', 'scard-detail', s.detail || '')]),
+        btn,
+      ]);
+      e.armorySupplies.appendChild(root);
+      this._supplyCards.set(s.id, { root, btn, item: s });
+    }
+  }
 
   _buildCompass() {
     const strip = this.el.compassStrip;
@@ -254,16 +432,95 @@ export class HUD {
     this.el.btnMute.classList.toggle('muted', this.muted);
   }
 
-  /** names: display names in slot order (index 0..2). */
-  setWeaponNames(names) {
+  /** names: display names in slot order (index 0..5). The strip shows numbers; names become tooltips. */
+  setWeaponNames(names = []) {
     this.slots.forEach((slot, i) => {
-      if (names[i]) slot.querySelector('span').textContent = String(names[i]).toUpperCase();
+      if (names[i]) slot.title = String(names[i]).toUpperCase();
     });
+  }
+
+  // ------------------------------------------------------------------ armory
+
+  /** state = { credits, owned: string[], equippedId, health, maxHealth, armor, maxArmor } */
+  showArmory(state) {
+    const e = this.el;
+    if (!e.armory) return;
+    this.armoryOpen = true;
+    this.setArmoryMessage('');
+    if (state) this.updateArmory(state);
+    e.armory.classList.remove('hidden');
+    e.hud.classList.add('armory-open');
+  }
+
+  hideArmory() {
+    const e = this.el;
+    this.armoryOpen = false;
+    e.armory?.classList.add('hidden');
+    e.hud?.classList.remove('armory-open');
+  }
+
+  updateArmory({ credits = 0, owned = [], equippedId = null, health = 0, maxHealth = 100, armor = 0, maxArmor = 100 } = {}) {
+    const e = this.el;
+    if (!e.armory) return;
+    setText(e.armoryCredits, money(credits));
+
+    for (const [id, card] of this._weaponCards) {
+      const isOwned = owned.includes(id);
+      const isEquipped = isOwned && id === equippedId;
+      const price = card.item.price || 0;
+      const afford = credits >= price;
+      setText(card.btn, isEquipped ? 'EQUIPPED' : isOwned ? 'EQUIP' : `BUY ${money(price)}`);
+      setClass(card.root, 'owned', isOwned);
+      setClass(card.root, 'equipped', isEquipped);
+      setClass(card.root, 'unaffordable', !isOwned && !afford);
+      // Unaffordable buttons stay clickable so the click can answer with the "denied" cue.
+      card.btn.disabled = isEquipped;
+    }
+
+    const full = { armor: armor >= maxArmor, medkit: health >= maxHealth };
+    for (const [id, card] of this._supplyCards) {
+      const price = card.item.price || 0;
+      const maxed = !!full[id];
+      setText(card.btn, maxed ? 'FULL' : money(price));
+      setClass(card.root, 'maxed', maxed);
+      setClass(card.root, 'unaffordable', !maxed && credits < price);
+    }
+  }
+
+  /** One-line purchase feedback at the foot of the armory. variant: 'ok' | 'denied' | '' */
+  setArmoryMessage(text, variant = '') {
+    const el = this.el.armoryMsg;
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = variant ? `armory-msg ${variant}` : 'armory-msg';
+    if (text) retrigger(el);
+    else el.classList.remove('show');
+  }
+
+  /** Brief +$XXX tick beside the credits counter; rapid kills merge into one total. */
+  showCreditGain(amount) {
+    const el = this.el.creditPop;
+    amount = Math.round(Number(amount) || 0);
+    if (!el || amount <= 0) return;
+    const now = performance.now();
+    this._popSum = now - this._popAt < 1100 ? this._popSum + amount : amount;
+    this._popAt = now;
+    el.textContent = `+${money(this._popSum)}`;
+    retrigger(el);
+  }
+
+  /** Free-text toast (locked slot, purchase confirmation). */
+  showToast(text, variant = '') {
+    const toast = this.el.toast;
+    toast.textContent = String(text || '');
+    toast.className = variant;
+    retrigger(toast);
   }
 
   // ------------------------------------------------------------------ screens
 
   showTitle() {
+    this.hideArmory();
     this.el.title.classList.remove('hidden');
     this.el.pause.classList.add('hidden');
     this.el.gameover.classList.add('hidden');
@@ -319,6 +576,7 @@ export class HUD {
     e.aarHeadshots.textContent = String(headshots);
     e.aarAccuracy.textContent = `${Math.round(clamp(accuracy, 0, 1) * 100)}%`;
     e.aarScore.textContent = Math.round(score).toLocaleString('en-US');
+    this.hideArmory();
     e.pause.classList.add('hidden');
     e.hud.classList.add('hidden');
     e.gameover.classList.remove('hidden');
@@ -338,6 +596,11 @@ export class HUD {
     for (const t of this.threatTicks) t.style.opacity = '0';
     clearTimeout(this._stripTimer);
     e.weaponStrip?.classList.remove('show');
+    this.hideArmory();
+    e.creditPop?.classList.remove('show');
+    this._popSum = 0;
+    this._popAt = 0;
+    if (e.interact) setClass(e.interact, 'show', false);
     document.body.classList.remove('low-health');
     document.body.__c_low = undefined;
   }
@@ -409,16 +672,38 @@ export class HUD {
   // ------------------------------------------------------------------ per-frame
 
   /**
-   * data = { player, weapon, zombies, heading (radians, 0 = north/-Z, clockwise), fps }
+   * data = { player, weapon, zombies, heading (radians, 0 = north/-Z, clockwise), fps,
+   *          credits, armor, ownedWeapons: string[], nearArmory, weaponSlots: [{ id, owned }] }
    * player / weapon / zombies are the respective getState() snapshots.
    */
-  update(dt, data) {
-    const { player, weapon, zombies, heading = 0, fps } = data;
-    if (player) this._updateVitals(player);
+  update(dt, data = {}) {
+    const { player, weapon, zombies, heading = 0, fps, credits, armor, ownedWeapons, nearArmory, weaponSlots } = data;
+    if (player) this._updateVitals(player, armor);
     if (weapon) this._updateWeapon(weapon, player);
+    this._updateSlots(weaponSlots, ownedWeapons);
     this._updateCompass(heading, zombies);
     if (zombies) this._updateWave(zombies);
+    if (credits !== undefined) this.setCredits(credits);
+    if (this.el.interact) setClass(this.el.interact, 'show', !!nearArmory && !player?.isDead);
     if (fps !== undefined) this.setFps(fps);
+  }
+
+  setCredits(credits) {
+    const el = this.el.creditsValue;
+    const value = Math.max(0, Math.round(Number(credits) || 0));
+    if (!el || value === this._credits) return;
+    this._credits = value;
+    el.textContent = money(value);
+  }
+
+  /** Dim the slots the operator has not bought yet. */
+  _updateSlots(weaponSlots, ownedWeapons) {
+    if (!weaponSlots) return;
+    for (let i = 0; i < this.slots.length; i++) {
+      const info = weaponSlots[i];
+      const owned = info ? info.owned ?? !!ownedWeapons?.includes(info.id) : false;
+      setClass(this.slots[i], 'locked', !owned);
+    }
   }
 
   setFps(fps) {
@@ -428,8 +713,17 @@ export class HUD {
     setClass(el, 'bad', fps < 30);
   }
 
-  _updateVitals(p) {
+  _updateVitals(p, armorOverride) {
     const e = this.el;
+    if (e.armorBar) {
+      const armor = Math.max(0, Number(armorOverride ?? p.armor) || 0);
+      const aq = Math.round(clamp(armor / (p.maxArmor || 100), 0, 1) * 200);
+      if (aq !== this._armor) {
+        this._armor = aq;
+        e.armorFill.style.transform = `scaleX(${(aq / 200).toFixed(3)})`;
+        e.armorBar.classList.toggle('active', aq > 0);
+      }
+    }
     const maxHealth = p.maxHealth || 100;
     const ratio = clamp(p.health / maxHealth, 0, 1);
     const hp = Math.ceil(Math.max(0, p.health));
@@ -479,7 +773,7 @@ export class HUD {
       const isSwitch = this._activeSlot !== -1;
       this._activeSlot = w.weaponIndex;
       this.slots.forEach((slot, i) => slot.classList.toggle('active', i === w.weaponIndex));
-      // The selector strip stays hidden; it fades in for 1.6s on a weapon switch (CSS handles the fade).
+      // The strip idles at a low opacity and brightens for 1.6s on a weapon switch (CSS handles the fade).
       if (isSwitch && e.weaponStrip) {
         e.weaponStrip.classList.add('show');
         clearTimeout(this._stripTimer);

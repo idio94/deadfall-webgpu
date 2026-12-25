@@ -6,7 +6,12 @@ const STAND_EYE = 1.68;
 const CROUCH_EYE = 1.05;
 const DEAD_EYE = 0.32;
 const PLAYER_RADIUS = 0.42;
-const ARENA_LIMIT = 21.5;
+const ARENA_LIMIT = 35.0; // fallback half-extent when env.arenaLimit is not provided (80 m sector)
+const SPAWN_X = 0;
+const SPAWN_Z = 22.0; // south end of the boulevard, looking north (-Z) toward the gantry / viaduct
+const ARMOR_MAX = 100;
+const ARMOR_ABSORB = 0.65; // share of incoming damage soaked by kevlar while any armor remains
+const WEAPON_SLOT_KEYS = { Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3, Digit5: 4, Digit6: 5 };
 
 const WALK_SPEED = 4.6;
 const SPRINT_SPEED = 7.4;
@@ -50,12 +55,14 @@ export class PlayerController {
     this.sound = sound || null;
 
     // public state
-    this.position = new THREE.Vector3(0, STAND_EYE, 0); // eye position (no bob / shake)
+    this.position = new THREE.Vector3(SPAWN_X, STAND_EYE, SPAWN_Z); // eye position (no bob / shake)
     this.velocity = new THREE.Vector3();
-    this.yaw = 0;
+    this.yaw = 0; // 0 = facing north (-Z)
     this.pitch = 0;
     this.maxHealth = 100;
     this.health = this.maxHealth;
+    this.maxArmor = ARMOR_MAX;
+    this.armor = 0;
     this.stamina = STAMINA_MAX;
     this.isDead = false;
     this.isLocked = false;
@@ -70,7 +77,9 @@ export class PlayerController {
     this.flashlightIntensity = FLASH_INTENSITY;
 
     // callback hooks (set by main.js)
-    this.onWeaponSwitch = null; // (index: 0|1|2)
+    this.onWeaponSwitch = null; // (index: 0..5)
+    this.onWeaponCycle = null; // (dir: +1 next | -1 previous) — mouse wheel
+    this.weapons = null; // optional WeaponSystem; wheel falls back to weapons.cycleWeapon(dir)
     this.onReload = null;
     this.onThrowFrag = null;
     this.onThrowFlare = null;
@@ -78,7 +87,7 @@ export class PlayerController {
 
     // internals
     this._keys = new Set();
-    this._feet = new THREE.Vector3(0, 0, 0);
+    this._feet = new THREE.Vector3(SPAWN_X, 0, SPAWN_Z);
     this._velY = 0;
     this._eye = STAND_EYE;
     this._jumpBuffer = 0;
@@ -242,11 +251,13 @@ export class PlayerController {
       if (e.code === 'Space' || e.code === 'Tab' || e.code.startsWith('Arrow')) e.preventDefault();
       this._keys.add(e.code);
       if (e.repeat || this.isDead) return;
+      const slot = WEAPON_SLOT_KEYS[e.code];
+      if (slot !== undefined) {
+        this._switchWeapon(slot);
+        return;
+      }
       switch (e.code) {
         case 'Space': this._jumpBuffer = 0.14; break;
-        case 'Digit1': this._switchWeapon(0); break;
-        case 'Digit2': this._switchWeapon(1); break;
-        case 'Digit3': this._switchWeapon(2); break;
         case 'KeyR': this.onReload?.(); break;
         case 'KeyF': this.toggleFlashlight(); break;
         case 'KeyG': this.onThrowFrag?.(); break;
@@ -286,7 +297,10 @@ export class PlayerController {
       const now = performance.now();
       if (now - this._lastWheelAt < 140 || e.deltaY === 0) return;
       this._lastWheelAt = now;
-      this._switchWeapon((this.weaponIndex + (e.deltaY > 0 ? 1 : 2)) % 3);
+      // Cycling skips locked slots, so ownership lives in the WeaponSystem.
+      const dir = e.deltaY > 0 ? 1 : -1;
+      if (this.onWeaponCycle) this.onWeaponCycle(dir);
+      else this.weapons?.cycleWeapon?.(dir);
     };
 
     this._onContextMenu = (e) => e.preventDefault();
@@ -404,8 +418,19 @@ export class PlayerController {
       damageAngle = Math.atan2(right, forward);
     }
 
-    this.health = Math.max(0, this.health - Math.max(0, amount || 0));
-    this.addShake(0.25 + (amount || 0) / 45);
+    amount = Math.max(0, Number(amount) || 0);
+    let absorbed = 0;
+    if (this.armor > 0 && amount > 0) {
+      absorbed = Math.min(this.armor, amount * ARMOR_ABSORB);
+      this.armor -= absorbed;
+      if (this.armor <= 0.01) {
+        this.armor = 0;
+        this.sound?.playArmorBreak?.();
+      }
+    }
+
+    this.health = Math.max(0, this.health - (amount - absorbed));
+    this.addShake(0.25 + amount / 45);
     this._flicker = Math.max(this._flicker, 0.5);
     this._recoilTargetP += (Math.random() - 0.3) * 0.035; // flinch
     this._recoilTargetY += -Math.sin(damageAngle) * 0.03;
@@ -417,7 +442,7 @@ export class PlayerController {
       this._clearInput();
       this._flicker = 1.6;
     }
-    return { dead: this.isDead, damageAngle };
+    return { dead: this.isDead, damageAngle, absorbed };
   }
 
   heal(amount) {
@@ -425,19 +450,32 @@ export class PlayerController {
     this.health = Math.min(this.maxHealth, this.health + Math.max(0, amount || 0));
   }
 
+  healFull() {
+    if (this.isDead) return;
+    this.health = this.maxHealth;
+  }
+
+  /** Adds kevlar (clamped to maxArmor). Returns the new armor value. */
+  addArmor(amount) {
+    if (this.isDead) return this.armor;
+    this.armor = THREE.MathUtils.clamp(this.armor + Math.max(0, Number(amount) || 0), 0, this.maxArmor);
+    return this.armor;
+  }
+
   reset(spawnPos) {
-    const x = spawnPos ? spawnPos.x : 0;
-    const z = spawnPos ? spawnPos.z : 0;
+    const x = spawnPos ? spawnPos.x : SPAWN_X;
+    const z = spawnPos ? spawnPos.z : SPAWN_Z;
     this._feet.set(x, 0, z);
     this.velocity.set(0, 0, 0);
     this._velY = 0;
     this._eye = STAND_EYE;
     this.position.set(x, STAND_EYE, z);
-    // face the centre of the arena when spawned away from it
-    this.yaw = Math.hypot(x, z) > 1 ? Math.atan2(x, z) : 0;
+    // On the boulevard centreline look due north (-Z); spawned off to a side, face the arena centre.
+    this.yaw = Math.abs(x) > 3 ? Math.atan2(x, z) : z >= 0 ? 0 : Math.PI;
     this.pitch = 0;
 
     this.health = this.maxHealth;
+    this.armor = 0;
     this.stamina = STAMINA_MAX;
     this.isDead = false;
     this.isSprinting = false;
@@ -598,12 +636,10 @@ export class PlayerController {
     const wantX = feet.x;
     const wantZ = feet.z;
 
-    if (env && typeof env.resolveCollision === 'function') {
-      env.resolveCollision(feet, PLAYER_RADIUS);
-    } else {
-      feet.x = THREE.MathUtils.clamp(feet.x, -ARENA_LIMIT, ARENA_LIMIT);
-      feet.z = THREE.MathUtils.clamp(feet.z, -ARENA_LIMIT, ARENA_LIMIT);
-    }
+    if (env && typeof env.resolveCollision === 'function') env.resolveCollision(feet, PLAYER_RADIUS);
+    const limit = Number.isFinite(env?.arenaLimit) && env.arenaLimit > 0 ? env.arenaLimit : ARENA_LIMIT;
+    feet.x = THREE.MathUtils.clamp(feet.x, -limit, limit);
+    feet.z = THREE.MathUtils.clamp(feet.z, -limit, limit);
 
     // Kill the velocity component that was pushed back out of geometry so we slide, not stick.
     if (dt > 1e-5 && (Math.abs(feet.x - wantX) > 1e-5 || Math.abs(feet.z - wantZ) > 1e-5)) {
@@ -684,6 +720,8 @@ export class PlayerController {
     return {
       health: this.health,
       maxHealth: this.maxHealth,
+      armor: this.armor,
+      maxArmor: this.maxArmor,
       stamina: this.stamina,
       flashlightOn: this.flashlightOn,
       isAds: this.isAds,

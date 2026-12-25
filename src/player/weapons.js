@@ -1,5 +1,6 @@
 // DEADFALL — first-person weapon system
-// Viewmodels (M9 / M4A1 / M870), ballistics, recoil, reloads, muzzle FX,
+// Six rigged viewmodels (M9A3 / MP7A2 / MK18 / M870 / M249 / M110), weapon
+// ownership for the armory buy menu, ballistics, recoil, reloads, muzzle FX,
 // brass physics and throwables (frag grenades + road flares).
 import * as THREE from 'three/webgpu';
 
@@ -8,11 +9,13 @@ import * as THREE from 'three/webgpu';
 // ---------------------------------------------------------------------------
 export const WEAPON_CONFIGS = {
   m9: {
-    id: 'm9', index: 0, name: 'M9 TACTICAL', category: 'sidearm',
-    auto: false, rpm: 430, fireInterval: 60 / 430,
-    damage: 36, headshotMultiplier: 2.6, pellets: 1, range: 90,
-    magSize: 15, reserveStart: 75, reserveMax: 120,
-    reloadTime: 1.55, shellReload: false,
+    id: 'm9', index: 0, slot: 1, name: 'M9A3 TACTICAL', category: 'sidearm',
+    starter: true, price: 0,
+    description: 'Standard-issue 9mm sidearm. Fast draw, tight sights, always on your hip.',
+    auto: false, rpm: 450, fireInterval: 60 / 450,
+    damage: 38, headshotMultiplier: 2.6, pellets: 1, range: 90,
+    magSize: 15, reserveStart: 90, reserveMax: 150,
+    reloadTime: 1.45, shellReload: false,
     spreadHip: 0.011, spreadAds: 0.002, spreadMove: 0.008,
     spreadKick: 0.007, spreadMax: 0.045, spreadRecovery: 0.07,
     recoilPitch: 0.021, recoilYaw: 0.008,
@@ -20,12 +23,29 @@ export const WEAPON_CONFIGS = {
     adsFovScale: 0.86, adsSpeed: 17,
     flashIntensity: 26, flashScale: 0.17,
   },
+  mp7: {
+    id: 'mp7', index: 1, slot: 2, name: 'MP7A2 PDW', category: 'smg',
+    starter: false, price: 850,
+    description: 'Suppressed 4.6mm PDW. Blistering fire rate and a 40-round mag for close-quarters hordes.',
+    auto: true, rpm: 920, fireInterval: 60 / 920,
+    damage: 24, headshotMultiplier: 2.2, pellets: 1, range: 85,
+    magSize: 40, reserveStart: 200, reserveMax: 320,
+    reloadTime: 1.75, shellReload: false,
+    spreadHip: 0.015, spreadAds: 0.0028, spreadMove: 0.009,
+    spreadKick: 0.0032, spreadMax: 0.048, spreadRecovery: 0.095,
+    recoilPitch: 0.0085, recoilYaw: 0.006,
+    kickBack: 0.012, kickRot: 0.022,
+    adsFovScale: 0.80, adsSpeed: 16,
+    flashIntensity: 18, flashScale: 0.14, // suppressed
+  },
   m4: {
-    id: 'm4', index: 1, name: 'MK18 CARBINE', category: 'rifle',
+    id: 'm4', index: 2, slot: 3, name: 'MK18 CARBINE', category: 'rifle',
+    starter: true, price: 0,
+    description: 'Short-barrel 5.56 carbine with holographic sight. The all-round workhorse.',
     auto: true, rpm: 760, fireInterval: 60 / 760,
-    damage: 30, headshotMultiplier: 2.4, pellets: 1, range: 140,
-    magSize: 30, reserveStart: 120, reserveMax: 210,
-    reloadTime: 2.25, shellReload: false,
+    damage: 32, headshotMultiplier: 2.4, pellets: 1, range: 140,
+    magSize: 30, reserveStart: 150, reserveMax: 240,
+    reloadTime: 2.15, shellReload: false,
     spreadHip: 0.017, spreadAds: 0.0016, spreadMove: 0.012,
     spreadKick: 0.0042, spreadMax: 0.05, spreadRecovery: 0.085,
     recoilPitch: 0.0115, recoilYaw: 0.0065,
@@ -34,11 +54,13 @@ export const WEAPON_CONFIGS = {
     flashIntensity: 34, flashScale: 0.24,
   },
   m870: {
-    id: 'm870', index: 2, name: 'M870 COMBAT', category: 'shotgun',
-    auto: false, rpm: 68, fireInterval: 60 / 68,
-    damage: 19, headshotMultiplier: 1.8, pellets: 9, range: 38,
-    magSize: 8, reserveStart: 24, reserveMax: 48,
-    reloadTime: 0.5, shellReload: true, // reloadTime = seconds per shell
+    id: 'm870', index: 3, slot: 4, name: 'M870 BREACHER', category: 'shotgun',
+    starter: false, price: 1100,
+    description: 'Pump-action 12 gauge. Nine pellets of buckshot erase anything inside ten metres.',
+    auto: false, rpm: 72, fireInterval: 60 / 72,
+    damage: 22, headshotMultiplier: 1.9, pellets: 9, range: 42,
+    magSize: 8, reserveStart: 32, reserveMax: 64,
+    reloadTime: 0.48, shellReload: true, // reloadTime = seconds per shell
     spreadHip: 0.058, spreadAds: 0.042, spreadMove: 0.008,
     spreadKick: 0.012, spreadMax: 0.085, spreadRecovery: 0.06,
     recoilPitch: 0.058, recoilYaw: 0.016,
@@ -46,14 +68,50 @@ export const WEAPON_CONFIGS = {
     adsFovScale: 0.84, adsSpeed: 11,
     flashIntensity: 48, flashScale: 0.34,
   },
+  lmg: {
+    id: 'lmg', index: 4, slot: 5, name: 'M249 SAW LMG', category: 'lmg',
+    starter: false, price: 2400,
+    description: 'Belt-fed 5.56 squad automatic. 100 rounds of sustained suppression; slow to aim and reload.',
+    auto: true, rpm: 820, fireInterval: 60 / 820,
+    damage: 34, headshotMultiplier: 2.2, pellets: 1, range: 135,
+    magSize: 100, reserveStart: 200, reserveMax: 400,
+    reloadTime: 3.1, shellReload: false,
+    spreadHip: 0.024, spreadAds: 0.0035, spreadMove: 0.016,
+    spreadKick: 0.0048, spreadMax: 0.068, spreadRecovery: 0.075,
+    recoilPitch: 0.013, recoilYaw: 0.0085,
+    kickBack: 0.020, kickRot: 0.032,
+    adsFovScale: 0.76, adsSpeed: 9,
+    flashIntensity: 42, flashScale: 0.28,
+  },
+  dmr: {
+    id: 'dmr', index: 5, slot: 6, name: 'M110 SASS DMR', category: 'sniper',
+    starter: false, price: 2100,
+    description: 'Suppressed 7.62 semi-auto marksman rifle. Scoped, surgical, one round per skull.',
+    auto: false, rpm: 190, fireInterval: 60 / 190,
+    damage: 155, headshotMultiplier: 3.2, pellets: 1, range: 220,
+    magSize: 20, reserveStart: 60, reserveMax: 120,
+    reloadTime: 2.35, shellReload: false,
+    spreadHip: 0.022, spreadAds: 0.0005, spreadMove: 0.014,
+    spreadKick: 0.014, spreadMax: 0.055, spreadRecovery: 0.09,
+    recoilPitch: 0.036, recoilYaw: 0.009,
+    kickBack: 0.034, kickRot: 0.068,
+    adsFovScale: 0.42, adsSpeed: 11,
+    flashIntensity: 24, flashScale: 0.19, // suppressed
+  },
 };
 
-const WEAPON_ORDER = ['m9', 'm4', 'm870'];
+// Slot order: keys 1..6. Index into this array === WEAPON_CONFIGS[id].index.
+export const WEAPON_ORDER = ['m9', 'mp7', 'm4', 'm870', 'lmg', 'dmr'];
+const STARTER_WEAPONS = ['m9', 'm4'];
+const DEFAULT_WEAPON_INDEX = 2; // MK18 CARBINE in hand, M9A3 on the hip
 
 // Viewmodel placement (camera space). ADS offsets put each sight axis on x=0,y=0.
 const VIEW = {
   m9: { hip: [0.102, -0.098, -0.405], hipRot: [0.0, 0.11, 0.0], ads: [0, -0.052, -0.34] },
+  mp7: { hip: [0.108, -0.125, -0.355], hipRot: [0.0, 0.08, 0.0], ads: [0, -0.098, -0.22] },
   m4: { hip: [0.115, -0.155, -0.285], hipRot: [0.0, 0.05, 0.0], ads: [0, -0.115, -0.175] },
+  lmg: { hip: [0.128, -0.168, -0.305], hipRot: [0.0, 0.04, 0.0], ads: [0, -0.122, -0.175] },
+  dmr: { hip: [0.118, -0.158, -0.290], hipRot: [0.0, 0.05, 0.0], ads: [0, -0.118, -0.135] },
   m870: { hip: [0.112, -0.146, -0.295], hipRot: [0.0, 0.05, 0.0], ads: [0, -0.0755, -0.245] },
 };
 
@@ -62,7 +120,33 @@ const FLARE = { speed: 13.5, lift: 2.8, burn: 24, bodyRadius: 0.03, lightIntensi
 const MAX_FRAGS = 4;
 const MAX_FLARES = 4;
 const GRAVITY = 15.5;
-const ARENA_LIMIT = 21.5;
+const ARENA_LIMIT = 37.5; // expanded 80 m Sector 07 arena
+const BRASS_SCALE = { m9: 1, mp7: 1.3, m4: 2.2, lmg: 2.2, dmr: 2.7 };
+
+// Magazine-reload choreography per weapon (m9 and m870 have bespoke poses).
+// Offsets are in viewmodel space; `drop` terms scale with the magazine leaving the gun.
+const RELOAD_POSE = {
+  mp7: {
+    dy: 0.012, dx: -0.02, seatY: 0.007, rz: -0.42, rx: 0.3, ry: 0.12, slap: 0.04,
+    magX: 0, magY: -0.2, magZ: 0.057, magRx: 0, // straight mag leaves along the raked grip
+    handX: 0, handY: -0.11, handDropY: -0.2, handZ: 0.185, handDropZ: 0.05,
+  },
+  m4: {
+    dy: -0.02, dx: -0.025, seatY: 0.008, rz: -0.5, rx: 0.26, ry: 0.14, slap: 0.06,
+    magX: 0, magY: -0.24, magZ: 0.02, magRx: 0.45,
+    handX: 0, handY: -0.2, handDropY: -0.22, handZ: 0.165, handDropZ: 0.02,
+  },
+  lmg: {
+    dy: -0.03, dx: -0.02, seatY: 0.012, rz: -0.38, rx: 0.22, ry: 0.16, slap: 0.09,
+    magX: -0.05, magY: -0.28, magZ: 0, magRx: 0, // ammo box unhooks down and to the left
+    handX: -0.03, handY: -0.1, handDropY: -0.26, handZ: 0.2, handDropZ: 0,
+  },
+  dmr: {
+    dy: -0.018, dx: -0.025, seatY: 0.009, rz: -0.46, rx: 0.24, ry: 0.14, slap: 0.07,
+    magX: 0, magY: -0.26, magZ: 0.02, magRx: 0.35,
+    handX: 0, handY: -0.16, handDropY: -0.24, handZ: 0.19, handDropZ: 0.02,
+  },
+};
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -160,6 +244,64 @@ function makeReticleTexture() {
     ctx.beginPath();
     ctx.arc(c, c, s * 0.03, 0, PI * 2);
     ctx.fill();
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Extra optic reticles: crisp red dot (MP7 micro sight) + mil-dot (M110 scope)
+// ---------------------------------------------------------------------------
+function makeRedDotTexture() {
+  return makeCanvasTexture(128, (ctx, s) => {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, s, s);
+    const c = s / 2;
+    const halo = ctx.createRadialGradient(c, c, 0, c, c, s * 0.34);
+    halo.addColorStop(0, 'rgba(255,255,255,0.55)');
+    halo.addColorStop(0.35, 'rgba(255,255,255,0.14)');
+    halo.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = halo;
+    ctx.fillRect(0, 0, s, s);
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(c, c, s * 0.085, 0, PI * 2);
+    ctx.fill();
+  });
+}
+
+function makeMilDotTexture() {
+  return makeCanvasTexture(512, (ctx, s) => {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, s, s);
+    const c = s / 2;
+    // Clip to the ocular so the square plane never pokes past the eyepiece.
+    ctx.beginPath();
+    ctx.arc(c, c, s * 0.49, 0, PI * 2);
+    ctx.clip();
+    ctx.strokeStyle = '#fff';
+    ctx.fillStyle = '#fff';
+    ctx.lineCap = 'butt';
+    // Fine centre stadia
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(s * 0.04, c); ctx.lineTo(s * 0.96, c);
+    ctx.moveTo(c, s * 0.04); ctx.lineTo(c, s * 0.96);
+    ctx.stroke();
+    // Heavy outer posts (left / right / bottom)
+    ctx.lineWidth = 11;
+    ctx.beginPath();
+    ctx.moveTo(0, c); ctx.lineTo(s * 0.2, c);
+    ctx.moveTo(s, c); ctx.lineTo(s * 0.8, c);
+    ctx.moveTo(c, s); ctx.lineTo(c, s * 0.8);
+    ctx.stroke();
+    // Mil dots, four per arm
+    for (let k = 1; k <= 4; k++) {
+      const d = k * s * 0.058;
+      for (const [x, y] of [[c + d, c], [c - d, c], [c, c + d], [c, c - d]]) {
+        ctx.beginPath();
+        ctx.arc(x, y, s * 0.0085, 0, PI * 2);
+        ctx.fill();
+      }
+    }
   });
 }
 
@@ -1199,6 +1341,169 @@ function buildM870(M, assets = null) {
 }
 
 // ---------------------------------------------------------------------------
+// MP7A2 / M249 / M110 — rigged Blender viewmodels (fps_mp7 / fps_lmg / fps_dmr).
+// Anchors mirror tools/fps_anchors.json + tools/build_new_weapons.py exactly.
+// ---------------------------------------------------------------------------
+const RIG_SPECS = {
+  mp7: {
+    key: 'fpsMp7', sightY: 0.098, boreY: 0.036,
+    // Red dot floats inside the hollow micro-sight tube (z = +0.01 .. -0.05), ahead of its lens pane.
+    reticle: { z: -0.02, size: 0.0105, color: [3.4, 0.2, 0.12], idle: 0.3 },
+    muzzle: [0, 0.036, -0.425], port: [0.018, 0.042, -0.045],
+    grip: [0, -0.048, 0.025], support: [0, -0.022, -0.155], supportR: 0.014,
+    mag: [0.024, 0.086, 0.03, 0, -0.115, 0.03],
+    recv: [0.06, -0.24], stockZ: 0.19, barrelR: 0.017, width: 0.036,
+  },
+  lmg: {
+    key: 'fpsLmg', sightY: 0.122, boreY: 0.048,
+    // Holographic ring sits just shooter-side of the combat optic's lens pane (z = -0.035).
+    reticle: { z: -0.033, size: 0.0135, color: [3.2, 0.24, 0.12], idle: 0.3 },
+    muzzle: [0, 0.048, -0.655], port: [0.028, 0.044, -0.065],
+    grip: [0, -0.05, 0.065], support: [0, -0.002, -0.29], supportR: 0.022,
+    mag: [0.07, 0.09, 0.11, -0.004, -0.078, -0.09],
+    recv: [0.09, -0.16], stockZ: 0.28, barrelR: 0.011, width: 0.05,
+  },
+  dmr: {
+    key: 'fpsDmr', sightY: 0.118, boreY: 0.047,
+    // Mil-dot is drawn on the ocular glass (z = +0.0125); the scope body itself is opaque.
+    reticle: { z: 0.0138, size: 0.033, color: [1.9, 0.2, 0.14], idle: 0.04 },
+    muzzle: [0, 0.047, -0.715], port: [0.02, 0.05, -0.052],
+    grip: [0, -0.048, 0.042], support: [0, 0.004, -0.285], supportR: 0.019,
+    mag: [0.026, 0.1, 0.06, 0, -0.082, -0.092],
+    recv: [0.06, -0.14], stockZ: 0.3, barrelR: 0.0105, width: 0.034,
+  },
+};
+
+function addOpticReticle(group, s, texture) {
+  const r = s.reticle;
+  const mat = new THREE.MeshBasicMaterial({
+    map: texture, transparent: true, blending: THREE.AdditiveBlending,
+    depthWrite: false, fog: false,
+  });
+  mat.color.setRGB(r.color[0], r.color[1], r.color[2]);
+  const reticle = new THREE.Mesh(new THREE.PlaneGeometry(r.size, r.size), mat);
+  reticle.position.set(0, s.sightY, r.z);
+  reticle.renderOrder = 10;
+  reticle.frustumCulled = false;
+  group.add(reticle);
+  return reticle;
+}
+
+function finishRig(group, s, parts, reticleTexture) {
+  return {
+    group,
+    mag: parts.mag,
+    leftHand: parts.leftHand,
+    leftHandBase: parts.leftHandBase,
+    reticle: addOpticReticle(group, s, reticleTexture),
+    reticleIdle: s.reticle.idle,
+    muzzle: marker(group, s.muzzle[0], s.muzzle[1], s.muzzle[2]),
+    port: marker(group, s.port[0], s.port[1], s.port[2]),
+  };
+}
+
+/** Procedural stand-in with the same part contract, used only when a rigged GLB failed to load. */
+function buildFallbackGun(M, s, reticleTexture) {
+  const group = new THREE.Group();
+  const pb = new PartBuilder();
+  const [zr, zf] = s.recv;
+  const by = s.boreY;
+  const sy = s.sightY;
+  const mz = s.muzzle[2] + 0.004;
+
+  // Receiver, fire-control housing, top rail, ejection port
+  pb.box(M.black, s.width, 0.05, zr - zf, 0, by, (zr + zf) / 2);
+  pb.box(M.black, s.width - 0.004, 0.03, (zr - zf) * 0.6, 0, by - 0.036, zr - (zr - zf) * 0.4);
+  addRail(pb, M.black, 0, by + 0.028, zf, zr, 0, 1);
+  pb.box(M.dark, 0.002, 0.014, 0.05, s.width / 2 + 0.0004, s.port[1], s.port[2]);
+  // Barrel / suppressor + bore
+  pb.cylZ(M.blued, s.barrelR, zf - mz, 0, by, (zf + mz) / 2, 20);
+  pb.disc(M.dark, s.barrelR * 0.45, 0, by, mz - 0.0005, PI);
+  // Pistol grip + stock
+  pb.box(M.polymer, 0.028, 0.09, 0.04, s.grip[0], s.grip[1], s.grip[2], -0.28, 0, 0);
+  pb.box(M.polymer, 0.032, 0.044, s.stockZ - zr, 0, by, (s.stockZ + zr) / 2);
+  pb.box(M.polymer, 0.036, 0.1, 0.014, 0, by - 0.02, s.stockZ);
+  // Forend under the support hand
+  pb.box(M.polymer, s.supportR * 2, s.supportR * 2, 0.11, s.support[0], s.support[1], s.support[2]);
+  pb.box(M.black, s.supportR * 1.6, Math.max(0.004, by - s.support[1]), 0.1, 0, (by + s.support[1]) / 2, s.support[2]);
+  // Open-window optic centred on the sight line
+  const rz = s.reticle.z;
+  const railTop = by + 0.031;
+  pb.box(M.black, 0.03, Math.max(0.004, sy - 0.021 - railTop), 0.06, 0, (sy - 0.021 + railTop) / 2, rz);
+  pb.box(M.black, 0.0035, 0.042, 0.05, -0.0195, sy, rz);
+  pb.box(M.black, 0.0035, 0.042, 0.05, 0.0195, sy, rz);
+  pb.box(M.black, 0.0425, 0.0035, 0.05, 0, sy + 0.0225, rz);
+  pb.box(M.black, 0.0425, 0.0035, 0.05, 0, sy - 0.0225, rz);
+  pb.plane(M.lens, 0.036, 0.04, 0, sy, rz - 0.004);
+  pb.build(group);
+
+  const mag = new THREE.Group();
+  const mb = new PartBuilder();
+  mb.box(M.black, s.mag[0], s.mag[1], s.mag[2], s.mag[3], s.mag[4], s.mag[5]);
+  mb.build(mag);
+  group.add(mag);
+
+  const rightHand = buildGripHand(M);
+  rightHand.position.set(s.grip[0], s.grip[1], s.grip[2]);
+  group.add(rightHand);
+  const leftHand = buildSupportHand(M, s.supportR);
+  const leftHandBase = new THREE.Vector3(s.support[0], s.support[1], s.support[2]);
+  leftHand.position.copy(leftHandBase);
+  group.add(leftHand);
+
+  return finishRig(group, s, { mag, leftHand, leftHandBase }, reticleTexture);
+}
+
+/** Mounts a rigged FPS GLB: wraps its 'Mag' and 'FPS_LeftArm' nodes in animatable pivots. */
+function mountFpsRig(vm, s, reticleTexture) {
+  const group = new THREE.Group();
+  group.add(vm);
+  const mag = wrapPart(group, findNode(vm, 'Mag'));
+  const leftHand = wrapPart(group, findNode(vm, 'FPS_LeftArm'));
+  const leftHandBase = leftHand.position.clone();
+  return finishRig(group, s, { mag, leftHand, leftHandBase }, reticleTexture);
+}
+
+function buildMp7(M, reticleTexture, assets = null) {
+  const s = RIG_SPECS.mp7;
+  if (assets?.models?.fpsMp7 && typeof assets.cloneViewmodel === 'function') {
+    try {
+      const vm = assets.cloneViewmodel('fpsMp7');
+      if (vm) return mountFpsRig(vm, s, reticleTexture);
+    } catch (err) {
+      console.warn('[weapons] fpsMp7 viewmodel failed, using procedural MP7', err);
+    }
+  }
+  return buildFallbackGun(M, s, reticleTexture);
+}
+
+function buildLmg(M, reticleTexture, assets = null) {
+  const s = RIG_SPECS.lmg;
+  if (assets?.models?.fpsLmg && typeof assets.cloneViewmodel === 'function') {
+    try {
+      const vm = assets.cloneViewmodel('fpsLmg');
+      if (vm) return mountFpsRig(vm, s, reticleTexture);
+    } catch (err) {
+      console.warn('[weapons] fpsLmg viewmodel failed, using procedural M249', err);
+    }
+  }
+  return buildFallbackGun(M, s, reticleTexture);
+}
+
+function buildDmr(M, reticleTexture, assets = null) {
+  const s = RIG_SPECS.dmr;
+  if (assets?.models?.fpsDmr && typeof assets.cloneViewmodel === 'function') {
+    try {
+      const vm = assets.cloneViewmodel('fpsDmr');
+      if (vm) return mountFpsRig(vm, s, reticleTexture);
+    } catch (err) {
+      console.warn('[weapons] fpsDmr viewmodel failed, using procedural M110', err);
+    }
+  }
+  return buildFallbackGun(M, s, reticleTexture);
+}
+
+// ---------------------------------------------------------------------------
 // Runtime scratch
 // ---------------------------------------------------------------------------
 const _v1 = new THREE.Vector3();
@@ -1229,6 +1534,9 @@ export class WeaponSystem {
     this._flashTex = makeFlashTexture();
     this._glowTex = makeGlowTexture();
     this._reticleTex = makeReticleTexture();
+    this._redDotTex = makeRedDotTexture();
+    this._milDotTex = makeMilDotTexture();
+    this._owned = new Set(STARTER_WEAPONS);
 
     // --- viewmodel hierarchy ------------------------------------------------
     this.root = new THREE.Group();
@@ -1240,8 +1548,11 @@ export class WeaponSystem {
     const M = this.materials;
     this.models = {
       m9: buildM9(M, this.assets),
+      mp7: buildMp7(M, this._redDotTex, this.assets),
       m4: buildM4(M, this._reticleTex, this.assets),
       m870: buildM870(M, this.assets),
+      lmg: buildLmg(M, this._reticleTex, this.assets),
+      dmr: buildDmr(M, this._milDotTex, this.assets),
     };
     for (const id of WEAPON_ORDER) {
       this.models[id].group.visible = false;
@@ -1406,10 +1717,11 @@ export class WeaponSystem {
       const c = WEAPON_CONFIGS[id];
       this._ammo[id] = { ammo: c.magSize, reserve: c.reserveStart };
     }
+    this._owned = new Set(STARTER_WEAPONS);
     this.frags = 2;
     this.flares = 2;
-    this.weaponIndex = 1;
-    this._pendingIndex = 1;
+    this.weaponIndex = DEFAULT_WEAPON_INDEX;
+    this._pendingIndex = DEFAULT_WEAPON_INDEX;
     this._switchPhase = 2; // raise the weapon into view
     this._switchT = 1;
     this._reload = null;
@@ -1456,10 +1768,79 @@ export class WeaponSystem {
     }
   }
 
-  switchWeapon(index) {
-    index = index | 0;
-    if (index < 0 || index >= WEAPON_ORDER.length) return;
-    if (index === this._pendingIndex) return;
+  /** Accepts a slot index (0..5) or a weapon id. Returns false for invalid or locked weapons. */
+  switchWeapon(indexOrId) {
+    const index = this._resolveIndex(indexOrId);
+    if (index < 0) return false;
+    if (!this._owned.has(WEAPON_ORDER[index])) return false; // locked: buy it at the armory first
+    if (index === this._pendingIndex) return true;
+    this._applySwitch(index);
+    return true;
+  }
+
+  /** Scroll-wheel cycling: steps through owned weapons only (dir > 0 next, dir < 0 previous). */
+  cycleWeapon(dir = 1) {
+    const n = WEAPON_ORDER.length;
+    const step = dir < 0 ? -1 : 1;
+    let i = this._pendingIndex;
+    for (let k = 1; k < n; k++) {
+      i = (i + step + n) % n;
+      if (this._owned.has(WEAPON_ORDER[i])) return this.switchWeapon(i);
+    }
+    return false;
+  }
+
+  // ---- ownership / armory buy menu ------------------------------------------
+  isOwned(id) {
+    return this._owned.has(id);
+  }
+
+  /** Owned weapon ids in slot order. */
+  getOwnedIds() {
+    return WEAPON_ORDER.filter((id) => this._owned.has(id));
+  }
+
+  /** Grants a weapon with a full magazine + starting reserve. Returns false for an unknown id. */
+  unlockWeapon(id, autoEquip = true) {
+    const index = WEAPON_ORDER.indexOf(id);
+    if (index < 0) return false;
+    const c = WEAPON_CONFIGS[id];
+    if (index === this.weaponIndex) this._cancelReload();
+    this._owned.add(id);
+    const st = this._ammo[id];
+    st.ammo = c.magSize;
+    st.reserve = Math.max(st.reserve, c.reserveStart);
+    if (id === 'm9') this._slideLocked = false;
+    if (autoEquip) this.switchWeapon(index);
+    return true;
+  }
+
+  /** Tops up magazine + reserve (to reserveMax) on every owned weapon. */
+  refillAllAmmo() {
+    this._cancelReload();
+    for (const id of this._owned) {
+      const c = WEAPON_CONFIGS[id];
+      const st = this._ammo[id];
+      st.ammo = c.magSize;
+      st.reserve = c.reserveMax;
+    }
+    this._slideLocked = false;
+  }
+
+  restockThrowables() {
+    this.frags = MAX_FRAGS;
+    this.flares = MAX_FLARES;
+  }
+
+  _resolveIndex(v) {
+    if (typeof v === 'string' && Number.isNaN(Number(v))) return WEAPON_ORDER.indexOf(v);
+    const n = Number(v);
+    if (!Number.isFinite(n)) return -1;
+    const i = n | 0;
+    return i >= 0 && i < WEAPON_ORDER.length ? i : -1;
+  }
+
+  _applySwitch(index) {
     this._pendingIndex = index;
     this._cancelReload();
     this._queuedShot = 0;
@@ -1656,11 +2037,11 @@ export class WeaponSystem {
       this._slideKick = 1;
       if (st.ammo === 0) this._slideLocked = true;
       this._ejectCasing('m9');
-    } else if (cfg.id === 'm4') {
-      this._ejectCasing('m4');
-    } else {
+    } else if (cfg.id === 'm870') {
       this._pumpDelay = 0.17;
       this._pumpEject = true;
+    } else {
+      this._ejectCasing(cfg.id); // mp7 / m4 / lmg / dmr: gas-operated, brass out the port
     }
 
     this._sfx('playGunshot', cfg.id);
@@ -1820,9 +2201,11 @@ export class WeaponSystem {
       rot.z += 0.03 * pk;
     }
 
-    // Holo reticle brightens as the sight comes on axis
-    const m4 = this.models.m4;
-    m4.reticle.material.opacity = 0.3 + 0.7 * (cfg.id === 'm4' ? adsT : 0);
+    // Optic reticle (holo / red dot / mil-dot) brightens as the sight comes on axis
+    if (model.reticle) {
+      const idle = model.reticleIdle === undefined ? 0.3 : model.reticleIdle;
+      model.reticle.material.opacity = idle + (1 - idle) * adsT;
+    }
 
     // ---- muzzle flash decay -----------------------------------------------------------
     if (this._flashT > 0) {
@@ -1860,6 +2243,8 @@ export class WeaponSystem {
       weaponId: cfg.id,
       weaponIndex: this.weaponIndex,
       name: cfg.name,
+      category: cfg.category,
+      owned: this.getOwnedIds(),
       ammo: st.ammo,
       magSize: cfg.magSize,
       reserve: st.reserve,
@@ -1884,6 +2269,8 @@ export class WeaponSystem {
     this._flashTex.dispose();
     this._glowTex.dispose();
     this._reticleTex.dispose();
+    this._redDotTex.dispose();
+    this._milDotTex.dispose();
     for (const k in this.materials) this.materials[k].dispose();
   }
 
@@ -1914,15 +2301,17 @@ export class WeaponSystem {
   }
 
   _restParts() {
-    const { m9, m4, m870 } = this.models;
-    m9.mag.position.set(0, 0, 0);
-    m9.mag.rotation.set(0, 0, 0);
-    m9.leftHand.position.copy(m9.leftHandBase);
-    m4.mag.position.set(0, 0, 0);
-    m4.mag.rotation.set(0, 0, 0);
-    m4.leftHand.position.copy(m4.leftHandBase);
+    const { m4, m870 } = this.models;
+    // Magazine-fed weapons: mag seated, support hand back on the gun.
+    for (const id of WEAPON_ORDER) {
+      const m = this.models[id];
+      if (m.mag) {
+        m.mag.position.set(0, 0, 0);
+        m.mag.rotation.set(0, 0, 0);
+      }
+      if (m.leftHand && m.leftHandBase) m.leftHand.position.copy(m.leftHandBase);
+    }
     m4.leftHand.rotation.set(0, 0, 0);
-    m870.leftHand.position.copy(m870.leftHandBase);
     m870.loadShell.visible = false;
     m870.pump.position.z = 0;
   }
@@ -2024,17 +2413,23 @@ export class WeaponSystem {
     const h = model.leftHand.position;
     const b = model.leftHandBase;
 
-    if (cfg.id === 'm4') {
-      pos.y -= 0.02 * e;
-      pos.x -= 0.025 * e;
-      pos.y += 0.008 * seat;
-      rot.z -= 0.5 * e;
-      rot.x += 0.26 * e;
-      rot.y += 0.14 * e;
-      rot.z += 0.06 * Math.exp(-Math.pow((p - 0.8) / 0.03, 2)); // bolt-release slap
-      model.mag.position.set(0, -0.24 * drop, 0.02 * drop);
-      model.mag.rotation.x = 0.45 * drop;
-      h.set(b.x + 0.0 * hand, b.y + (-0.2 - 0.22 * drop) * hand, b.z + (0.165 + 0.02 * drop) * hand);
+    const k = RELOAD_POSE[cfg.id];
+    if (k) {
+      // mp7 / m4 / lmg / dmr: cant the gun, strip the mag, seat a fresh one, slap the bolt release.
+      pos.y += k.dy * e;
+      pos.x += k.dx * e;
+      pos.y += k.seatY * seat;
+      rot.z += k.rz * e;
+      rot.x += k.rx * e;
+      rot.y += k.ry * e;
+      rot.z += k.slap * Math.exp(-Math.pow((p - 0.8) / 0.03, 2)); // bolt-release / charging slap
+      model.mag.position.set(k.magX * drop, k.magY * drop, k.magZ * drop);
+      model.mag.rotation.x = k.magRx * drop;
+      h.set(
+        b.x + k.handX * hand,
+        b.y + (k.handY + k.handDropY * drop) * hand,
+        b.z + (k.handZ + k.handDropZ * drop) * hand,
+      );
     } else {
       // m9
       pos.y += 0.025 * e;
@@ -2118,7 +2513,7 @@ export class WeaponSystem {
     c.av.set(rand(-28, 28), rand(-12, 12), rand(-28, 28));
     c.obj.quaternion.copy(_quat);
     c.obj.rotateX(PI / 2);
-    if (kind === 'brass') c.baseScale.set(1, weaponId === 'm4' ? 2.2 : 1, 1);
+    if (kind === 'brass') c.baseScale.set(1, BRASS_SCALE[weaponId] || 1, 1);
     c.obj.scale.copy(c.baseScale);
     c.life = 4.5;
     c.bounces = 0;

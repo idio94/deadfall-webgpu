@@ -1,5 +1,5 @@
-// DEADFALL — Quarantine Sector 07
-// Rain-drenched intersection under a crumbling highway overpass at stormy golden dusk.
+// DEADFALL — Quarantine Sector 07 (expanded 80m x 80m full-Blender diorama)
+// Rain-drenched boulevard crossing under a 3-arch brutalist viaduct at stormy golden dusk.
 // WebGPU-safe: only standard / physical / basic / sprite / line materials, no custom GLSL.
 
 import * as THREE from 'three/webgpu';
@@ -60,12 +60,21 @@ function softConeMaterial(hex, baseOpacity) {
   return { mat, uOpacity };
 }
 
-const ARENA = 22; // playable half-extent (matches Blender sector07_shell.glb)
-const FRONT = 23.5; // building facade plane
+// Expanded 80m x 80m district — constants mirror tools/bake_sector07_expanded.py exactly.
+const ARENA = 38; // perimeter wall half-extent
+const FRONT = 40; // building facade plane
+const SW_IN = 35.5; // inner sidewalk curb line
+const ROAD_HALF = 42; // ground plane half-extent: Cycles ground GI/AO map 1:1 across [-42..+42]
+const ROAD_SIZE = ROAD_HALF * 2;
+const PLAYER_CLAMP = 34.8; // hard movement clamp (just inside the curb)
+const ARENA_LIMIT = 35.0; // exposed to main.js / controller.js
+const SIDEWALK_Y = 0.19; // top of the baked sidewalk slab
+const NEON_INTENSITY = 2.4; // vivid storefront neon without blowing out bloom
+const VIADUCT = { zFront: -33.0, zBack: -42.5, deck: 10.6 };
 const TAU = Math.PI * 2;
 
-const RAIN_COUNT = 2200;
-const RAIN_RADIUS = 18;
+const RAIN_COUNT = 3400;
+const RAIN_RADIUS = 26;
 const RAIN_HEIGHT = 16;
 const RAIN_QUALITY = { ultra: 1, high: 0.7, medium: 0.42 };
 const WIND_X = -2.4;
@@ -823,6 +832,27 @@ export function createEnvironment(scene, textures, assets = null) {
     roughness: 1,
   });
 
+  // Storefront neon on sector07_shell.glb (colours = MAT_DEFS in the bake script, linear RGB).
+  const neonMat = (r, g, b) => {
+    const m = new THREE.MeshStandardMaterial({ roughness: 0.4, metalness: 0, envMapIntensity: 0.25 });
+    m.color.setRGB(r * 0.16, g * 0.16, b * 0.16); // dim glass tube body so only the emission reads
+    m.emissive.setRGB(r, g, b);
+    m.emissiveIntensity = NEON_INTENSITY;
+    return m;
+  };
+  const neonAmberMat = neonMat(1.0, 0.55, 0.12);
+  const neonRedMat = neonMat(1.0, 0.07, 0.05);
+  const neonCyanMat = neonMat(0.08, 0.85, 0.9);
+  neonAmberMat.name = 'mat_neon_amber';
+  neonRedMat.name = 'mat_neon_red';
+  neonCyanMat.name = 'mat_neon_cyan';
+  const flareMat = new THREE.MeshStandardMaterial({
+    color: 0x2a0606,
+    emissive: 0xff1a22,
+    emissiveIntensity: 5,
+    roughness: 0.5,
+  });
+
   const brickCache = new Map();
   function facadeMat(style, tint) {
     const key = `${style}:${tint}`;
@@ -1053,13 +1083,13 @@ export function createEnvironment(scene, textures, assets = null) {
   sun.position.set(-36, 18, -42);
   sun.target.position.set(0, 0, -2);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(1024, 1024);
-  sun.shadow.camera.left = -28;
-  sun.shadow.camera.right = 28;
-  sun.shadow.camera.top = 26;
-  sun.shadow.camera.bottom = -26;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.left = -44;
+  sun.shadow.camera.right = 44;
+  sun.shadow.camera.top = 40;
+  sun.shadow.camera.bottom = -40;
   sun.shadow.camera.near = 0.5;
-  sun.shadow.camera.far = 110;
+  sun.shadow.camera.far = 130;
   sun.shadow.bias = -0.00045;
   sun.shadow.normalBias = 0.045;
   group.add(sun, sun.target);
@@ -1067,33 +1097,34 @@ export function createEnvironment(scene, textures, assets = null) {
   /* -------------------------------- ground ------------------------------- */
 
   {
-    // Main 50x50m wet asphalt plane with UV0 tiled PBR + UV1 exact [0..1] Cycles GI/AO lightmap.
-    const geo = new THREE.PlaneGeometry(50, 50, 1, 1);
+    // Main 84x84m wet asphalt plane with UV0 tiled PBR + UV1 exact [0..1] Cycles GI/AO lightmap
+    // (u = (x + 42) / 84, v = (42 - z) / 84 — identical to the Blender ground bake).
+    const geo = new THREE.PlaneGeometry(ROAD_SIZE, ROAD_SIZE, 1, 1);
     const uv0 = geo.attributes.uv;
     geo.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array(uv0.array), 2));
-    scaleUV(geo, 50 / 5.5);
+    scaleUV(geo, ROAD_SIZE / 5.5);
     geo.rotateX(-Math.PI / 2);
     const ground = add(new THREE.Mesh(geo, asphaltMat), { cast: false });
     ground.name = 'ground';
 
     // Outer ground apron extending beneath buildings so no horizon gap ever shows.
-    const outerGeo = new THREE.PlaneGeometry(160, 160, 1, 1);
-    scaleUV(outerGeo, 160 / 8);
+    const outerGeo = new THREE.PlaneGeometry(240, 240, 1, 1);
+    scaleUV(outerGeo, 240 / 8);
     outerGeo.rotateX(-Math.PI / 2);
     const outerGround = new THREE.Mesh(outerGeo, outerAsphaltMat);
     outerGround.position.y = -0.025;
     outerGround.receiveShadow = false;
     group.add(outerGround);
 
-    // Storm grates along the inner sidewalk curbs (SW_IN = 20.1).
-    const SW_IN = 20.1;
-    for (const sx of [-1, 1]) {
-      for (const zc of [-14.5, 14.5]) {
-        grateB.add(sx * (SW_IN - 0.52), 0.012, zc + rr(-2.5, 2.5), 0.5, 0.03, 0.95);
+    // Storm grates along the curbs: the baked shell already models them, so only the
+    // procedural fallback needs these.
+    if (!assets?.sectorShell?.scene) {
+      for (const s of [-1, 1]) {
+        for (const p of [-28, -14, 0, 14, 28]) {
+          grateB.add(s * (SW_IN - 0.32), 0.012, p, 0.5, 0.03, 1.0);
+          if (s > 0) grateB.add(p, 0.012, SW_IN - 0.32, 1.0, 0.03, 0.5);
+        }
       }
-    }
-    for (const xc of [-13.5, 13.5]) {
-      grateB.add(xc + rr(-2.5, 2.5), 0.012, SW_IN - 0.52, 0.95, 0.03, 0.5);
     }
 
     // Ultra-flush weathered road-paint decals (one merged mesh, y = 0.004). uv = paint strip atlas,
@@ -1122,21 +1153,28 @@ export function createEnvironment(scene, textures, assets = null) {
           pos.push(x, 0.004, z);
           nrm.push(0, 1, 0);
           uvs.push(cu[k][0], flip ? 1 - cu[k][1] : cu[k][1]);
-          uv1.push(x / 50 + 0.5, 0.5 - z / 50);
+          uv1.push(x / ROAD_SIZE + 0.5, 0.5 - z / ROAD_SIZE);
           col.push(c[0], c[1], c[2]);
         }
         idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
       };
-      for (let t = -18; t <= 19; t += 4) {
-        if (Math.abs(t) < 7.5) continue;
-        if (rng() > 0.14) strip(0, t, 0.15, 2.0, false, YELLOW);
-        if (rng() > 0.14) strip(t, 0, 0.15, 2.0, true, YELLOW);
+      // Centre-line dashes down both 14m boulevards (broken up by wear).
+      for (let t = -32; t <= 32.01; t += 4) {
+        if (Math.abs(t) < 11.5) continue;
+        if (rng() > 0.14) strip(0, t, 0.15, 2.2, false, YELLOW);
+        if (rng() > 0.14) strip(t, 0, 0.15, 2.2, true, YELLOW);
       }
-      for (let t = -4.8; t <= 4.81; t += 1.2) {
+      // Zebra crosswalks boxing the wider intersection (14m carriageway, gantry columns at x = +-7.4).
+      for (let t = -6.6; t <= 6.61; t += 1.2) {
         for (const sgn of [-1, 1]) {
-          if (rng() > 0.12) strip(t, sgn * 6.4, 0.52, 2.1, false, WHITE);
-          if (rng() > 0.12) strip(sgn * 6.4, t, 0.52, 2.1, true, WHITE);
+          if (rng() > 0.12) strip(t, sgn * 9.4, 0.52, 2.6, false, WHITE);
+          if (rng() > 0.12) strip(sgn * 9.4, t, 0.52, 2.6, true, WHITE);
         }
+      }
+      // Stop lines just outside each crosswalk.
+      for (const sgn of [-1, 1]) {
+        strip(sgn * 3.4, sgn * 11.5, 6.4, 0.4, false, WHITE);
+        strip(-sgn * 11.5, sgn * 3.4, 6.4, 0.4, true, WHITE);
       }
       const paintGeo = new THREE.BufferGeometry();
       paintGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -1149,7 +1187,7 @@ export function createEnvironment(scene, textures, assets = null) {
       // Same puddle map as the asphalt, re-addressed through uv1 so puddles line up exactly.
       const puddleTex = textures.asphalt.roughnessMap.clone();
       puddleTex.channel = 1;
-      puddleTex.repeat.multiplyScalar(50 / 5.5);
+      puddleTex.repeat.multiplyScalar(ROAD_SIZE / 5.5);
       puddleTex.needsUpdate = true;
       const paintOpts = {
         map: D.roadPaint,
@@ -1185,10 +1223,23 @@ export function createEnvironment(scene, textures, assets = null) {
     manholeB.add(-2.4, 0.015, 9.8);
     manholeB.add(10.5, 0.015, 1.4);
     manholeB.add(-9.5, 0.015, -2.1);
+    manholeB.add(3.2, 0.015, 21.5);
+    manholeB.add(-4.4, 0.015, -23.5);
+    manholeB.add(-22.5, 0.015, 1.6);
+    manholeB.add(24.5, 0.015, -1.2);
   }
 
   /* ----------------------- Cycles-baked architectural shell --------------- */
 
+  /** Viaduct pier plinths from Blender build_viaduct() (x = +-13.6 / +-40.2, z in [-42.8, -32.7]). */
+  function addViaductColliders() {
+    for (const s of [-1, 1]) {
+      addCollider(s * 13.6 - 2.05, s * 13.6 + 2.05, -43.0, -32.65, 11, 'overpass');
+      addCollider(s * 40.2 - 2.15, s * 40.2 + 2.15, -43.0, -32.65, 11, 'overpass');
+    }
+  }
+
+  const neonGlows = [];
   let usingBakedShell = false;
   if (assets?.sectorShell?.scene) {
     const shell = assets.sectorShell.scene.clone(true);
@@ -1199,11 +1250,15 @@ export function createEnvironment(scene, textures, assets = null) {
       mat_brick: shellBrickMat,
       mat_sidewalk: shellSidewalkMat,
       mat_recess: shellRecessMat,
+      // Storefront neon: crisp emissive tubes + glyphs, no lightmap (they ARE the light source).
+      mat_neon_amber: neonAmberMat,
+      mat_neon_red: neonRedMat,
+      mat_neon_cyan: neonCyanMat,
     };
     shell.traverse((obj) => {
       if (!obj.isMesh) return;
-      const oldName = obj.material?.name || '';
-      if (matMap[oldName]) obj.material = matMap[oldName];
+      const remap = (m) => matMap[m?.name || ''] || m;
+      obj.material = Array.isArray(obj.material) ? obj.material.map(remap) : remap(obj.material);
       obj.castShadow = false; // Cycles already raytraced superior soft GI shadows & AO onto road & shell
       obj.receiveShadow = true;
       shootableMeshes.push(obj);
@@ -1211,19 +1266,29 @@ export function createEnvironment(scene, textures, assets = null) {
     group.add(shell);
     usingBakedShell = true;
 
-    // Exact pier colliders matching Blender build_overpass() (x = +-7.9, z in [-26.2, -17.4]).
-    addCollider(-9.3, -6.5, -26.4, -17.1, 11, 'overpass');
-    addCollider(6.5, 9.3, -26.4, -17.1, 11, 'overpass');
+    addViaductColliders();
 
-    // Weathered quarantine signage & warning beacons on the overpass + containment walls.
-    signB.add(0, 9.15, -17.25, 4.4, 2.0, 0.08);
-    rustB.add(-1.95, 9.9, -17.25, 0.07, 1.1, 0.07);
-    rustB.add(1.95, 9.9, -17.25, 0.07, 1.1, 0.07);
+    // Soft additive halo hugging each neon light-box (positions = add_sign() calls in the bake script;
+    // the coloured bounce on walls / wet road is already in the Cycles lightmaps).
+    for (const [hex, x, y, z, nx, nz, w, cyan] of [
+      [0xff8c1f, -FRONT + 0.4, 5.6, -13.5, 1, 0, 7.6, false], // CLINIC
+      [0x14d9e6, -FRONT + 0.4, 5.6, 31.75, 1, 0, 7.2, true], // MOTEL
+      [0xff120d, FRONT - 0.4, 5.6, 15.25, -1, 0, 9.4, false], // PHARMACY
+      [0xff8c1f, 0, 9.4, -32.6, 0, 1, 16.5, false], // QUARANTINE SECTOR 07 (viaduct)
+      [0xff8c1f, 0, 7.0, FRONT - 1.5, 0, -1, 16.5, false], // QUARANTINE SECTOR 07 (south gate)
+    ]) {
+      const base = 0.17;
+      const sp = glowSprite(hex, 1, x + nx * 0.7, y, z + nz * 0.7, group, base);
+      sp.scale.set(w, 4.2, 1);
+      neonGlows.push({ sp, base, cyan, ph: x * 0.31 + z * 0.17 });
+    }
 
-    const northBand = add(new THREE.Mesh(uvBox(46, 0.42, 0.08, 1), hazardMat), { cast: false, shoot: false });
-    northBand.position.set(0, 3.0, -24.22);
-    for (const x of [-15.5, -2.8, 3.2, 15.5]) signB.add(x, 1.9, -24.2, 2.0, 1.25, 0.06);
-    for (const x of [-18.5, -10.5, 10.5, 18.5]) redLampB.add(x, 3.65, -24.5, 0.24, 0.24, 0.24);
+    // Hazard band, quarantine signage & warning beacons on the viaduct's rear blast wall
+    // (seen through the three open arches).
+    const northBand = add(new THREE.Mesh(uvBox(80, 0.42, 0.08, 1), hazardMat), { cast: false, shoot: false });
+    northBand.position.set(0, 3.42, VIADUCT.zBack + 1.54);
+    for (const x of [-27, -3.2, 3.2, 27]) signB.add(x, 1.9, VIADUCT.zBack + 1.55, 2.0, 1.25, 0.06);
+    for (const x of [-30, -18, 18, 30]) redLampB.add(x, 3.95, VIADUCT.zBack + 1.3, 0.24, 0.24, 0.24);
 
     // Subtle hazard strips & beacons on E/W/S avenue containment walls.
     for (const [bx, bz, ry] of [[FRONT - 0.62, 0, -Math.PI / 2], [-FRONT + 0.62, 0, Math.PI / 2], [0, FRONT - 0.62, Math.PI]]) {
@@ -1252,42 +1317,46 @@ export function createEnvironment(scene, textures, assets = null) {
         rustB.add(1.6, y + 0.92, 1.12, 2.8, 0.05, 0.05, 0, 0, 0, M);
         if (f < 3) rustB.add(1.6, y + 1.6, 0.78, 3.6, 0.08, 0.45, 0, 0, (f % 2 ? 1 : -1) * 0.96, M);
       }
-      plyB.add(-1.6, 1.9, -0.1, 2.2, 2.4, 0.08, 0, 0, 0, M);
+      plyB.add(-1.6, 1.9, -0.2, 2.2, 2.4, 0.08, 0, 0, 0, M);
     }
   }
 
   /* ------------------- fallback procedural overpass/buildings ------------- */
 
   if (!usingBakedShell) {
-    const openings = [[-22.2, -9.0], [-6.8, 6.8], [9.0, 22.2]];
-    const spring = 4.6;
-    const rise = 3.5;
-    const top = 10.6;
+    // Same 3-arch viaduct silhouette as the Blender shell (X -42..42, Z -42.5..-33, deck 10.6m).
+    const openings = [[-38.4, -15.3], [-11.9, 11.9], [15.3, 38.4]];
+    const spring = 4.4;
+    const rise = 4.2;
+    const top = VIADUCT.deck;
     const shape = new THREE.Shape();
-    shape.moveTo(-24.5, 0);
+    shape.moveTo(-ROAD_HALF, 0);
     for (const [a, b] of openings) {
       shape.lineTo(a, 0);
       shape.lineTo(a, spring);
       shape.absellipse((a + b) / 2, spring, (b - a) / 2, rise, Math.PI, 0, true, 0);
       shape.lineTo(b, 0);
     }
-    shape.lineTo(24.5, 0);
-    shape.lineTo(24.5, top);
-    shape.lineTo(-24.5, top);
+    shape.lineTo(ROAD_HALF, 0);
+    shape.lineTo(ROAD_HALF, top);
+    shape.lineTo(-ROAD_HALF, top);
     shape.closePath();
-    const geo = new THREE.ExtrudeGeometry(shape, { depth: 8.8, bevelEnabled: false, curveSegments: 18 });
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth: VIADUCT.zFront - VIADUCT.zBack,
+      bevelEnabled: false,
+      curveSegments: 24,
+    });
     scaleUV(geo, 0.55);
     const deck = add(new THREE.Mesh(geo, overpassMat));
-    deck.position.set(0, 0, -26.2);
-    addCollider(-9.3, -6.5, -26.4, -17.1, 11, 'overpass');
-    addCollider(6.5, 9.3, -26.4, -17.1, 11, 'overpass');
+    deck.position.set(0, 0, VIADUCT.zBack);
+    addViaductColliders();
   }
 
   /* --------------------------- subtle horizon haze ----------------------- */
 
   {
     const glow = new THREE.Mesh(
-      new THREE.CylinderGeometry(112, 112, 44, 48, 1, true),
+      new THREE.CylinderGeometry(114, 114, 58, 48, 1, true),
       new THREE.MeshBasicMaterial({
         map: D.horizon,
         color: 0xd0d8e0,
@@ -1299,27 +1368,28 @@ export function createEnvironment(scene, textures, assets = null) {
         fog: false,
       }),
     );
-    glow.position.y = 18;
+    glow.position.y = 24;
     glow.renderOrder = -2;
     group.add(glow);
   }
 
   /* ----------------------- ruined city skyline ring ---------------------- */
 
-  // Three unfogged silhouette layers (r = 56 / 66 / 76m) separated by dim fire-orange haze sheets,
-  // so the far towers dissolve into smoke while the near ones stay black against the dusk sky.
+  // Three silhouette layers (r = 76 / 87 / 98m, pushed out and raised to clear the 24m facades of the
+  // 80m district) separated by dim fire-orange haze sheets, so the far towers dissolve into smoke
+  // while the near ones stay black against the dusk sky.
   const cityGlows = [];
   {
     const srng = mulberry32(0x51c7117e);
     const sr = (a, b) => a + srng() * (b - a);
-    for (const [R, count, minH, maxH] of [[56, 30, 13, 30], [66, 26, 20, 40], [76, 22, 26, 50]]) {
+    for (const [R, count, minH, maxH] of [[76, 36, 30, 50], [87, 30, 40, 64], [98, 26, 50, 80]]) {
       for (let i = 0; i < count; i++) {
         const a = ((i + sr(-0.3, 0.3)) / count) * TAU;
         const r = R + sr(-2.2, 2.2);
         const x = Math.cos(a) * r;
         const z = Math.sin(a) * r;
-        const w = sr(7, 13);
-        const d = sr(7, 12);
+        const w = sr(9, 16);
+        const d = sr(8, 13);
         const h = sr(minH, maxH);
         const ry = -a + sr(-0.35, 0.35);
         const lean = srng() > 0.84 ? sr(-0.07, 0.07) : 0;
@@ -1343,34 +1413,35 @@ export function createEnvironment(scene, textures, assets = null) {
 
     // Broken tower crane silhouetted against the sunbreak: snapped jib hanging from its hinge.
     {
-      const cx = -40;
-      const cz = -46;
+      const cx = -53;
+      const cz = -61;
       const cr = Math.hypot(cx, cz);
       const tx = -cz / cr; // jib runs tangent to the ring so it reads in full profile
       const tz = cx / cr;
       const ry = Math.atan2(-tz, tx);
       const at = (l) => [cx + tx * l, cz + tz * l];
-      skylineB.add(cx, 21, cz, 1.3, 44, 1.3, 0, ry, 0); // mast
-      skylineB.add(cx, 43.6, cz, 2.4, 2.2, 2.4, 0, ry, 0); // slew cab
-      skylineB.add(cx, 48, cz, 0.7, 6, 0.7, 0, ry, 0); // apex
+      const UP = 18; // lifted so the jib clears the viaduct parapet from anywhere in the arena
+      skylineB.add(cx, 21 + UP / 2, cz, 1.5, 44 + UP, 1.5, 0, ry, 0); // mast
+      skylineB.add(cx, 43.6 + UP, cz, 2.6, 2.4, 2.6, 0, ry, 0); // slew cab
+      skylineB.add(cx, 48 + UP, cz, 0.8, 6, 0.8, 0, ry, 0); // apex
       let [px, pz] = at(8);
-      skylineB.add(px, 45, pz, 16, 0.9, 0.9, 0, ry, 0); // surviving jib
+      skylineB.add(px, 45 + UP, pz, 16, 1.0, 1.0, 0, ry, 0); // surviving jib
       [px, pz] = at(18.25);
-      skylineB.add(px, 39.98, pz, 11, 0.8, 0.8, 0, ry, -1.15); // snapped outer jib
+      skylineB.add(px, 39.98 + UP, pz, 11, 0.9, 0.9, 0, ry, -1.15); // snapped outer jib
       [px, pz] = at(-4);
-      skylineB.add(px, 45, pz, 8, 0.9, 0.9, 0, ry, 0); // counter-jib
+      skylineB.add(px, 45 + UP, pz, 8, 1.0, 1.0, 0, ry, 0); // counter-jib
       [px, pz] = at(-7);
-      skylineB.add(px, 43.9, pz, 2.2, 2, 1.6, 0, ry, 0); // counterweight
+      skylineB.add(px, 43.9 + UP, pz, 2.4, 2.2, 1.8, 0, ry, 0); // counterweight
       [px, pz] = at(6);
-      skylineB.add(px, 48.2, pz, 13.2, 0.18, 0.18, 0, ry, -0.437); // pendant tie
+      skylineB.add(px, 48.2 + UP, pz, 13.2, 0.2, 0.2, 0, ry, -0.437); // pendant tie
       [px, pz] = at(10);
-      skylineB.add(px, 38, pz, 0.14, 14, 0.14, 0, ry, 0.03); // slack hoist line
+      skylineB.add(px, 38 + UP, pz, 0.16, 14, 0.16, 0, ry, 0.03); // slack hoist line
     }
 
     // Fire-lit smoke sheets between the layers.
-    for (const [r, op] of [[61, 0.5], [71, 0.75]]) {
+    for (const [r, op] of [[81.5, 0.5], [92.5, 0.75]]) {
       const haze = new THREE.Mesh(
-        new THREE.CylinderGeometry(r, r, 30, 48, 1, true),
+        new THREE.CylinderGeometry(r, r, 44, 48, 1, true),
         new THREE.MeshBasicMaterial({
           map: D.horizon,
           color: 0xc86a34,
@@ -1382,7 +1453,7 @@ export function createEnvironment(scene, textures, assets = null) {
           fog: false,
         }),
       );
-      haze.position.y = 13.5;
+      haze.position.y = 20;
       haze.rotation.y = r * 0.37;
       haze.renderOrder = -2;
       haze.raycast = () => {};
@@ -1390,9 +1461,9 @@ export function createEnvironment(scene, textures, assets = null) {
     }
     // Distant district fires glowing through the gaps.
     for (const [a, r, size, op] of [
-      [-2.3, 61, 38, 0.2], [-1.2, 71, 46, 0.17], [0.35, 61, 30, 0.13], [1.75, 71, 42, 0.15], [2.9, 61, 34, 0.14],
+      [-2.3, 81.5, 52, 0.2], [-1.2, 92.5, 62, 0.17], [0.35, 81.5, 42, 0.13], [1.75, 92.5, 58, 0.15], [2.9, 81.5, 46, 0.14],
     ]) {
-      const sp = glowSprite(0xff6a24, size, Math.cos(a) * r, 5, Math.sin(a) * r, group, op);
+      const sp = glowSprite(0xff6a24, size, Math.cos(a) * r, 9, Math.sin(a) * r, group, op);
       sp.material.fog = false;
       sp.renderOrder = -1;
       cityGlows.push({ sp, base: op, ph: a * 3.1 });
@@ -1589,52 +1660,206 @@ export function createEnvironment(scene, textures, assets = null) {
       const blueGlow = glowSprite(0x2452ff, 1.6, -0.3, 1.66, 0.34, g);
       const hlGlowL = glowSprite(0xffe6b8, 0.9, 2.44, 0.63, 0.6, g, 0.8);
       const hlGlowR = glowSprite(0xffe6b8, 0.9, 2.44, 0.63, -0.6, g, 0.8);
-      out.bar = { redMat, blueMat, redLight, blueLight, redGlow, blueGlow, hlGlowL, hlGlowR };
+      out.bar = { redMat, blueMat, redLight, blueLight, redGlow, blueGlow, hlGlowL, hlGlowR, axis: 'x', centre: -0.3 };
     }
 
     addObb(x, z, 4.7, 1.95, rot, 1.45, 'car');
     return out;
   }
 
-  const cruiser = buildSedan(-4.8, -2.8, 0.55, { paint: policePaintMat, police: true, tilt: 0.032 });
+  /* --------------- sculpted Blender hero props (Cycles-matched) ----------- */
 
-  // Hero vehicle drop-in override (public/models/hero/manifest.json -> "vehicle") or sculpted burnt sedan.
-  let wreck;
+  // [x, z, rotation.y] — identical to HERO_PLACEMENTS in tools/bake_sector07_expanded.py, so every
+  // prop sits squarely on its raytraced contact shadow in sector07_ground_ao.jpg.
+  const HERO = {
+    cruiser: [-8.5, -9.5, 0.38],
+    mrap: [11.5, -14.0, -0.42],
+    burntA: [-14.0, 12.5, 1.18],
+    burntB: [15.5, 16.0, -0.85],
+    armory: [14.5, 2.5, -1.57],
+    gantry: [0, -2.5, 0],
+  };
+
+  /**
+   * Mounts a hero GLB with its authored origin exactly on (x, 0, z). The props are built resting on
+   * Y=0 with +Z = front, and the bake placed that origin (not the bounding-box centre) on these
+   * coordinates, so the bbox re-centring cloneProp applies is undone here.
+   */
+  function mountHero(key, x, z, rotY) {
+    if (!assets || typeof assets.cloneProp !== 'function') return null;
+    let holder = null;
+    try {
+      holder = assets.cloneProp(key, { scale: 1 });
+    } catch (err) {
+      holder = null;
+    }
+    if (!holder) return null;
+    for (const child of holder.children) child.position.set(0, 0, 0);
+    holder.name = `hero:${key}`;
+    holder.position.set(x, 0, z);
+    holder.rotation.y = rotY;
+    holder.updateMatrix();
+    group.add(holder);
+    holder.traverse((o) => {
+      if (!o.isMesh) return;
+      o.receiveShadow = true;
+      shootableMeshes.push(o);
+    });
+    return holder;
+  }
+
+  /** Hero-local (lx, lz) -> world XZ for a prop at (x, z) with rotation.y = rot. */
+  const heroPoint = (x, z, rot, lx, lz) => [
+    x + lx * Math.cos(rot) + lz * Math.sin(rot),
+    z - lx * Math.sin(rot) + lz * Math.cos(rot),
+  ];
+  /** Footprint collider for a hero vehicle whose length runs along its local +Z. */
+  const heroCarCollider = (x, z, rot, len, wid, maxY, tag) => addObb(x, z, len, wid, rot + Math.PI / 2, maxY, tag);
+  /** buildSedan() models face +X, hero props face +Z. */
+  const sedanRot = (rot) => rot - Math.PI / 2;
+
+  /** Soft blob shadow for large props that were not Cycles occluders (keeps them grounded). */
+  function contactBlob(x, z, len, wid, rot) {
+    const blob = new THREE.Mesh(new THREE.PlaneGeometry(len, wid).rotateX(-Math.PI / 2), contactShadowMat);
+    blob.position.set(x, 0.006, z);
+    blob.rotation.y = rot;
+    blob.renderOrder = 2;
+    blob.raycast = () => {};
+    group.add(blob);
+  }
+
+  // --- Police cruiser: strobing roof bar -----------------------------------------------
+  let cruiser;
+  let heroVehicles = false;
   {
-    const heroCar = placeProp('heroVehicle', { height: 1.48 }, 9.5, 0, -10.5, 2.45, { alignLong: true });
-    if (heroCar) {
-      propCollider(heroCar, 'car', 0.12);
-      wreck = { group: heroCar.holder };
-      wreck.group.updateMatrix();
+    const [x, z, rot] = HERO.cruiser;
+    const holder = mountHero('heroPoliceCruiser', x, z, rot);
+    if (holder) {
+      heroVehicles = true;
+      heroCarCollider(x, z, rot, 4.85, 1.95, 1.52, 'car');
+
+      // Private copies of the GLB's emissive lightbar domes + headlamps so they can strobe / flicker.
+      const own = {};
+      const claim = (m) => {
+        const name = m?.name || '';
+        const slot = /^Hero_Glow_red/.test(name) ? 'red'
+          : /^Hero_Glow_blue/.test(name) ? 'blue'
+          : /^Hero_Glow_lamp/.test(name) ? 'lamp'
+          : null;
+        if (!slot) return m;
+        if (!own[slot]) own[slot] = m.clone();
+        return own[slot];
+      };
+      holder.traverse((o) => {
+        if (!o.isMesh) return;
+        o.material = Array.isArray(o.material) ? o.material.map(claim) : claim(o.material);
+      });
+      const spare = (hex) =>
+        new THREE.MeshStandardMaterial({ color: hex, emissive: hex, emissiveIntensity: 1, roughness: 0.25 });
+      const redMat = own.red || spare(0xff1408);
+      const blueMat = own.blue || spare(0x0a3cff);
+      const headMat = own.lamp || spare(0xffe9c4);
+
+      // Lightbar domes sit at local (+-0.31, 1.47, -0.45): red on +X, blue on -X.
+      const BAR_Z = -0.45;
+      const redLight = new THREE.PointLight(0xff2010, 40, 26, 2);
+      redLight.position.set(0.36, 1.86, BAR_Z);
+      const blueLight = new THREE.PointLight(0x1a48ff, 40, 26, 2);
+      blueLight.position.set(-0.36, 1.86, BAR_Z);
+      holder.add(redLight, blueLight);
+      const redGlow = glowSprite(0xff2412, 1.6, 0.31, 1.58, BAR_Z, holder);
+      const blueGlow = glowSprite(0x2452ff, 1.6, -0.31, 1.58, BAR_Z, holder);
+      const hlGlowL = glowSprite(0xffe6b8, 0.9, 0.7, 0.5, 2.38, holder, 0.8);
+      const hlGlowR = glowSprite(0xffe6b8, 0.9, -0.7, 0.5, 2.38, holder, 0.8);
+      cruiser = {
+        group: holder,
+        headMat,
+        bar: { redMat, blueMat, redLight, blueLight, redGlow, blueGlow, hlGlowL, hlGlowR, axis: 'z', centre: BAR_Z },
+      };
     } else {
-      wreck = buildSedan(9.5, -10.5, 2.45, { paint: burntMat, burnt: true });
+      // Fallback only: the old procedural cruiser, parked on the same baked contact shadow.
+      cruiser = buildSedan(x, z, sedanRot(rot), { paint: policePaintMat, police: true, tilt: 0.032 });
     }
   }
-  buildSedan(6.2, 12.2, 1.3, { paint: carPaint(0x52312e) });
-  buildSedan(-11.5, -12.8, -0.35, { paint: carPaint(0x4a5560) });
+
+  // --- MRAP convoy truck ------------------------------------------------------------------
+  {
+    const [x, z, rot] = HERO.mrap;
+    if (mountHero('heroMrapConvoy', x, z, rot)) heroCarCollider(x, z, rot, 5.6, 2.45, 2.6, 'mrap');
+    else if (!heroVehicles) buildSedan(x, z, sedanRot(rot), { paint: carPaint(0x3b4038) });
+  }
+
+  // --- Two burnt-out sedans (engine bays still smouldering; fires are lit further down) ----
+  const wreckFires = [];
+  [HERO.burntA, HERO.burntB].forEach(([x, z, rot], i) => {
+    let fy = 0.92;
+    if (mountHero('heroBurntSedan', x, z, rot)) {
+      heroCarCollider(x, z, rot, 4.6, 1.86, 1.42, 'car');
+    } else if (!heroVehicles) {
+      const w = buildSedan(x, z, sedanRot(rot), { paint: burntMat, burnt: true });
+      const coals = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 1.3), coalMat);
+      coals.rotation.x = -Math.PI / 2;
+      coals.position.set(1.35, 0.92, 0);
+      w.group.add(coals);
+      fy = 0.95;
+    } else {
+      return;
+    }
+    const [fx, fz] = heroPoint(x, z, rot, 0, 1.35); // over the buckled hood
+    wreckFires.push({ x: fx, y: fy, z: fz, lit: i === 0 });
+  });
+
+  // --- Quarantine Armory buy station: emerald tactical landmark --------------------------
+  const armoryPos = new THREE.Vector3(HERO.armory[0], 0, HERO.armory[1]);
+  const armory = { light: null, glow: null, base: 10 };
+  {
+    const [x, z, rot] = HERO.armory;
+    if (!mountHero('heroArmoryStation', x, z, rot)) {
+      // Fallback: plain olive requisition locker so the [E] prompt still has a physical anchor.
+      const locker = add(new THREE.Mesh(uvBox(2.2, 1.9, 1.1, 1.2), oliveMat));
+      locker.position.set(x, 0.95, z);
+      locker.rotation.y = rot;
+    }
+    addObb(x, z, 2.2, 1.1, rot, 2.1, 'armory'); // cabinet is 2.2 wide (local X) x 1.1 deep
+    armory.light = new THREE.PointLight(0x28ff78, armory.base, 12, 2);
+    armory.light.position.set(13.6, 2.1, 2.5);
+    group.add(armory.light);
+    armory.glow = glowSprite(0x38ff86, 2.3, 13.95, 2.04, 2.5, group, 0.42);
+  }
+
+  // --- Traffic gantry spanning the north-south boulevard -----------------------------------
+  {
+    const [x, z, rot] = HERO.gantry;
+    if (mountHero('heroTrafficGantry', x, z, rot)) {
+      for (const s of [-1, 1]) addCollider(s * 7.3 - 0.5, s * 7.3 + 0.5, z - 0.5, z + 0.5, 6.4, 'gantry');
+    }
+  }
 
   /* ---------------------- tarped car + cement sacks ---------------------- */
 
-  // Scanned tarped car abandoned mid-resupply, flanked by slumped stacks of scanned cement sacks
-  // (replaces the old boxy procedural truck; sculpted sedan fallback if the scan is missing).
+  // Scanned tarped car abandoned mid-resupply on the east avenue, flanked by slumped stacks of
+  // scanned cement sacks.
   {
-    const x = 15.2;
-    const z = -2.6;
+    const x = 24.5;
+    const z = -6.0;
     const rot = 0.35;
     const car = placeProp('coveredCar', { height: 1.5 }, x, 0, z, rot, { alignLong: true });
-    if (car) addObb(x, z, car.length - 0.2, car.width - 0.2, rot, 1.5, 'car');
-    else buildSedan(x, z, rot, { paint: carPaint(0x3b4038) });
-    cementStack(16.35, -1.05, 0.5, 4);
-    cementStack(14.2, -4.3, -0.2, 3);
-    cementStack(13.35, -3.7, 1.1, 1);
+    if (car) {
+      addObb(x, z, car.length - 0.2, car.width - 0.2, rot, 1.5, 'car');
+      contactBlob(x, z, car.length + 1.1, car.width + 1.1, rot);
+    }
+    cementStack(25.65, -4.45, 0.5, 4);
+    cementStack(23.5, -7.7, -0.2, 3);
+    cementStack(22.65, -7.1, 1.1, 1);
   }
 
   /* -------------------------- shipping container ------------------------- */
 
   {
-    const x = 13.2;
-    const z = 14.8;
+    const x = 24.0;
+    const z = 27.5;
     const rot = 0.08;
+    contactBlob(x, z, 12.6, 4.4, rot);
     const g = new THREE.Group();
     g.position.set(x, 0, z);
     g.rotation.y = rot;
@@ -1659,12 +1884,17 @@ export function createEnvironment(scene, textures, assets = null) {
   /* ---------------------------- jersey barriers -------------------------- */
 
   [
-    [-4.2, 16.5, 0.06], [-0.9, 16.7, -0.08], [2.5, 16.3, 0.12],
-    [-3.6, -14.2, 0.28], [3.2, -15.0, -0.22],
-    [-2.2, -4.8, 2.15],
-    [12.2, 4.8, 1.52], [12.5, 8.0, 1.44],
-    [4.8, -7.2, 0.48], [-7.5, 6.2, -0.55], [0.4, 8.6, 0.12],
-    [-16.5, 13.8, 0.85],
+    // south avenue chicane
+    [-5.2, 29.5, 0.06], [-1.9, 29.7, -0.08], [1.5, 29.3, 0.12],
+    // north viaduct approach
+    [-4.6, -27.2, 0.28], [3.9, -28.0, -0.22],
+    // cruiser roadblock + central intersection cover
+    [-3.8, -12.4, 2.15], [6.5, -8.8, 0.48], [-10.5, 7.8, -0.55], [0.6, 12.4, 0.12],
+    // armory approach
+    [18.2, 6.6, 1.52], [18.5, 9.8, 1.44],
+    // outer boulevard cover in every quadrant
+    [-28.5, 11.0, 0.85], [27.0, -12.5, 1.2], [-21.0, -22.0, -0.4],
+    [22.5, 20.5, 0.7], [-24.0, 22.0, 2.4], [7.0, 21.5, 1.1],
   ].forEach(([bx, bz, rot], idx) => {
     // Alternate between both Poly Haven scanned concrete road barrier variants for authentic variety.
     const modelKey = idx % 3 === 1 && assets?.models?.barrier02 ? 'barrier02' : 'barrier';
@@ -1707,30 +1937,32 @@ export function createEnvironment(scene, textures, assets = null) {
     }
     addObb((x0 + x1) / 2, (z0 + z1) / 2, len, 0.5, rot, rows * 0.2 + 0.1, 'sandbags');
   }
-  sandbagWall(-13.5, -5.8, -13.5, -2.0, 5);
-  sandbagWall(-13.5, 2.0, -13.5, 5.8, 5);
-  sandbagWall(-13.7, -5.8, -16.8, -5.8, 4);
-  sandbagWall(-13.7, 5.8, -16.8, 5.8, 4);
+  // West avenue checkpoint: two sandbag walls with a 5m gate gap, wings running back toward the alley.
+  const CP_X = -24;
+  sandbagWall(CP_X, -7.5, CP_X, -2.5, 5);
+  sandbagWall(CP_X, 2.5, CP_X, 7.5, 5);
+  sandbagWall(CP_X - 0.2, -7.5, CP_X - 4.5, -7.5, 4);
+  sandbagWall(CP_X - 0.2, 7.5, CP_X - 4.5, 7.5, 4);
   {
     // raised boom gate
-    metalB.add(-13.5, 0.7, -1.7, 0.22, 1.4, 0.22);
+    metalB.add(CP_X, 0.7, -2.2, 0.22, 1.4, 0.22);
     const arm = add(new THREE.Mesh(uvBox(0.1, 0.1, 3.8, 1), hazardMat), { shoot: false });
-    arm.position.set(-13.5, 2.25, -0.1);
+    arm.position.set(CP_X, 2.25, -0.6);
     arm.rotation.x = 0.52;
-    addCollider(-13.65, -13.35, -1.85, -1.55, 1.4, 'post');
+    addCollider(CP_X - 0.15, CP_X + 0.15, -2.35, -2.05, 1.4, 'post');
     // ammo crates behind the bags
-    const realCrate = placeProp('militaryCrate', { height: 0.68 }, -15.6, 0, -4.2, 0.05, { alignLong: true });
+    const realCrate = placeProp('militaryCrate', { height: 0.68 }, -26.6, 0, -5.6, 0.05, { alignLong: true });
     if (realCrate) {
       propCollider(realCrate, 'crate');
-      const top = placeProp('militaryCrate', { height: 0.68 }, -15.65, 0.68, -4.18, -0.1, { alignLong: true });
+      const top = placeProp('militaryCrate', { height: 0.68 }, -26.65, 0.68, -5.58, -0.1, { alignLong: true });
       if (top) colliders[colliders.length - 1].maxY = 1.36;
-      const single = placeProp('militaryCrate', { height: 0.68 }, -15.4, 0, 4.4, -0.04, { alignLong: true });
+      const single = placeProp('militaryCrate', { height: 0.68 }, -26.4, 0, 5.8, -0.04, { alignLong: true });
       if (single) propCollider(single, 'crate');
     } else {
       const crate = add(new THREE.Mesh(uvBox(1.1, 0.6, 0.7, 1), oliveMat));
-      crate.position.set(-15.6, 0.3, -4.2);
+      crate.position.set(-26.6, 0.3, -5.6);
       crate.rotation.y = 0.3;
-      addCollider(-16.2, -15.0, -4.6, -3.8, 1.2, 'crate');
+      addCollider(-27.2, -26.0, -6.0, -5.2, 1.2, 'crate');
     }
   }
 
@@ -1738,8 +1970,9 @@ export function createEnvironment(scene, textures, assets = null) {
 
   const flood = {};
   {
-    const fx = -16.5;
-    const fz = -7.8;
+    // Beside the west checkpoint, raking across the boulevard onto the cruiser roadblock.
+    const fx = -27.5;
+    const fz = -10.5;
     // Scanned old military compressor as the towable generator base (procedural trailer fallback).
     const comp = placeProp('militaryCompressor', { maxDim: 2.6 }, fx, 0, fz, 0.06, { alignLong: true });
     if (comp) {
@@ -1754,7 +1987,7 @@ export function createEnvironment(scene, textures, assets = null) {
     }
     const mast = add(new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 6.8, 10), gunmetalMat), { shoot: false });
     mast.position.set(fx, 4.3, fz);
-    const target = new THREE.Vector3(-6.5, 0, -2.0);
+    const target = new THREE.Vector3(-11.0, 0, -7.5);
     const rig = placeProp(
       'floodLights',
       { height: 1.55, castShadow: false },
@@ -1775,13 +2008,13 @@ export function createEnvironment(scene, textures, assets = null) {
       emissiveIntensity: 4.2,
       roughness: 0.3,
     });
-    const spot = new THREE.SpotLight(0xcfe0fa, 210, 42, 0.58, 0.75, 2);
+    const spot = new THREE.SpotLight(0xcfe0fa, 250, 54, 0.58, 0.75, 2);
     spot.position.set(fx, headY, fz).addScaledVector(target.clone().sub(spot.position).normalize(), 0.3);
     spot.target.position.copy(target);
     spot.castShadow = false;
     group.add(spot, spot.target);
     flood.light = spot;
-    flood.base = 210;
+    flood.base = 250;
     flood.glow = glowSprite(0xc8dcf8, 2.4, fx + 0.22, headY - 0.05, fz + 0.14, group, 0.36);
     const floodConeGeo = new THREE.ConeGeometry(4.2, 10, 28, 1, true);
     floodConeGeo.translate(0, -5, 0);
@@ -1796,9 +2029,13 @@ export function createEnvironment(scene, textures, assets = null) {
   const streetlights = [];
   {
     const poleGeo = new THREE.CylinderGeometry(0.08, 0.13, 6.4, 10);
-    [[8.8, -8.8], [-8.8, -8.8], [8.8, 8.8], [-8.8, 8.8]].forEach(([px, pz], i) => {
-      const dx = -Math.sign(px) * Math.SQRT1_2;
-      const dz = -Math.sign(pz) * Math.SQRT1_2;
+    // Six sodium lamps lining the north-south boulevard — same XZ as the Sodium_0..5 point lights in
+    // the Cycles bake (x = +-11, z = -24 / 0 / 24), so their real-time pools land on the baked ones.
+    const LAMP_H = 7.6;
+    const LAMP_BASE = 105;
+    [[-11, -24], [11, -24], [-11, 0], [11, 0], [-11, 24], [11, 24]].forEach(([px, pz], i) => {
+      const dx = -Math.sign(px); // arm reaches in over the carriageway
+      const dz = 0;
       const armRot = Math.atan2(-dz, dx);
       const lensMat = new THREE.MeshStandardMaterial({
         map: D.glow,
@@ -1807,24 +2044,25 @@ export function createEnvironment(scene, textures, assets = null) {
         emissiveIntensity: 4.2,
         roughness: 0.3,
       });
-      const realLamp = placeProp('streetLamp', { height: 6.2 }, px, 0, pz, armRot);
+      const realLamp = placeProp('streetLamp', { height: LAMP_H }, px, 0, pz, armRot);
       let lx = px;
       let lz = pz;
-      let ly = 5.85;
+      let ly = LAMP_H * 0.944;
       if (!realLamp) {
         const pole = add(new THREE.Mesh(poleGeo, gunmetalMat));
         pole.position.set(px, 3.2, pz);
         ly = 6.2;
       }
 
-      const light = new THREE.SpotLight(0xf6a656, 75, 24, 1.02, 0.85, 2);
+      // Wider cone + longer throw than the old 4-lamp intersection: lamps are now 22-24m apart.
+      const light = new THREE.SpotLight(0xf6a656, LAMP_BASE, 34, 1.08, 0.85, 2);
       light.position.set(lx, ly, lz);
-      const reach = realLamp ? 2.4 : 1.2;
+      const reach = realLamp ? 3.2 : 1.6;
       light.target.position.set(lx + dx * reach, 0, lz + dz * reach);
       group.add(light, light.target);
 
-      const glow = glowSprite(0xffb468, realLamp ? 1.15 : 0.9, lx, ly + 0.04, lz, group, 0.52);
-      streetlights.push({ light, lensMat, glow, base: 75, flicker: i === 3, x: lx, y: ly, z: lz, phase: -1 });
+      const glow = glowSprite(0xffb468, realLamp ? 1.35 : 0.9, lx, ly + 0.04, lz, group, 0.52);
+      streetlights.push({ light, lensMat, glow, base: LAMP_BASE, flicker: i === 4, x: lx, y: ly, z: lz, phase: -1 });
       addCollider(px - 0.22, px + 0.22, pz - 0.22, pz + 0.22, 6.5, 'pole');
     });
   }
@@ -1866,16 +2104,11 @@ export function createEnvironment(scene, textures, assets = null) {
     addCollider(x - 0.32, x + 0.32, z - 0.32, z + 0.32, 0.92, 'barrel');
     addFire(x, bed + 0.07, z, 42, 1, 5.5, lit);
   }
-  addBarrel(3.6, 3.2);
-  addBarrel(-16.2, 3.4, false);
-  {
-    const p = new THREE.Vector3(1.1, 0.95, 0).applyMatrix4(wreck.group.matrix);
-    const coals = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 1.3), coalMat);
-    coals.rotation.x = -Math.PI / 2;
-    coals.position.set(1.1, 0.92, 0);
-    wreck.group.add(coals);
-    addFire(p.x, p.y, p.z, 62, 1.6, 8);
-  }
+  addBarrel(4.2, 4.6); // survivors' fire in the middle of the intersection
+  addBarrel(-26.8, 3.6, false); // checkpoint
+  addBarrel(-6.5, 24.0, false); // south avenue
+  // Burnt sedans: the first carries a real light, the second just smoulders (keeps the light budget flat).
+  for (const w of wreckFires) addFire(w.x, w.y, w.z, 62, 1.6, 8, w.lit);
 
   const emberTypes = { EMBER: 0, SPARK: 2 };
   const particles = [];
@@ -1945,85 +2178,117 @@ export function createEnvironment(scene, textures, assets = null) {
   /* -------------- photogrammetry urban kit & seam-breaking debris -------- */
 
   // Fine scattered gravel/concrete shards across road & gutters
-  for (let i = 0; i < 85; i++) {
+  for (let i = 0; i < 170; i++) {
     const s = rr(0.06, 0.22);
-    rubbleB.add(rr(-21, 21), s * 0.25, rr(-22, 21), s * rr(0.8, 1.6), s * rr(0.4, 0.9), s * rr(0.8, 1.5), rr(0, 3), rr(0, 6), rr(0, 3));
+    rubbleB.add(rr(-34.5, 34.5), s * 0.25, rr(-34.5, 34.5), s * rr(0.8, 1.6), s * rr(0.4, 0.9), s * rr(0.8, 1.5), rr(0, 3), rr(0, 6), rr(0, 3));
+  }
+
+  // Spent road flares at the exact spots of the RoadFlare_0..4 point lights in the Cycles bake:
+  // their crimson bounce is already in the ground lightmap, so these cost a sprite each and no light.
+  const roadFlares = [];
+  {
+    const flareB = createBatch(new THREE.CylinderGeometry(0.018, 0.018, 0.3, 8).rotateZ(Math.PI / 2), flareMat, { receive: false });
+    for (const [fx, fz] of [[-3.0, 6.0], [5.5, -6.5], [-19.0, -2.0], [21.0, 10.0], [2.0, 27.0]]) {
+      flareB.add(fx, 0.022, fz, 1, 1, 1, 0, rr(0, TAU), 0);
+      const sp = glowSprite(0xff2a2c, 1.1, fx, 0.16, fz, group, 0.7);
+      roadFlares.push({ sp, ph: fx * 1.3 + fz * 0.7 });
+    }
   }
 
   if (assets) {
-    // 1. REAL scanned rock/rubble mounds breaking up primary overpass pier & wall-to-sidewalk seams.
+    // 1. REAL scanned rock/rubble mounds at the viaduct pier feet & along the curb seams.
     for (const [rx, rz, rot, h] of [
-      [-6.5, -17.2, 0.4, 1.05],
-      [6.6, -17.3, 2.3, 1.15],
-      [-19.8, -12.6, 1.2, 1.1],
-      [19.7, -9.8, 3.8, 1.0],
+      [-11.0, -32.0, 0.4, 1.05],
+      [11.1, -32.1, 2.3, 1.15],
+      [-16.4, -32.0, 4.1, 0.9],
+      [-34.4, -21.0, 1.2, 1.1],
+      [34.3, -18.5, 3.8, 1.0],
+      [34.2, 24.0, 5.2, 1.05],
     ]) {
       const m = placeProp('rubbleRocks', { height: h, castShadow: false }, rx, -0.05, rz, rot);
       if (m) addCollider(rx - 0.95, rx + 0.95, rz - 0.95, rz + 0.95, h * 0.8, 'rubble');
     }
 
-    // 2. REAL scanned modular chainlink quarantine fences flanking checkpoint & main sightlines.
+    // 2. REAL scanned modular chainlink quarantine fences: checkpoint flanks, east avenue, south mouth.
     for (const [fx, fz, rot] of [
-      [-13.5, -9.2, Math.PI / 2],
-      [-13.5, 9.2, Math.PI / 2],
-      [21.5, -3.2, Math.PI / 2],
+      [CP_X, -11.5, Math.PI / 2],
+      [CP_X, 11.5, Math.PI / 2],
+      [31.0, -11.0, Math.PI / 2],
+      [28.0, 14.5, Math.PI / 2],
+      [-12.0, 31.5, 0],
     ]) {
       const f = placeProp('chainlinkFence', { height: 2.35 }, fx, 0, fz, rot, { alignLong: true });
       if (f) propCollider(f, 'fence', 0.08);
     }
 
-    // 3. REAL scanned fallen dead tree logs resting naturally along the sidewalk curbs.
+    // 3. REAL scanned fallen dead tree logs resting against the east / west curbs.
     for (const [tx, tz, rot, len] of [
-      [19.2, -14.8, 1.48, 2.9],
-      [-19.1, -13.2, 1.68, 2.7],
+      [34.3, -27.0, 1.48, 2.9],
+      [-34.2, -17.5, 1.68, 2.7],
     ]) {
       if (placeProp('deadTree', { maxDim: len }, tx, 0.0, tz, rot, { alignLong: true })) {
         addCollider(tx - 0.5, tx + 0.5, tz - 1.3, tz + 1.3, 0.7, 'log');
       }
     }
 
-    // 4. REAL scanned rusted metal trash cans, wet cardboard boxes & metal jerrycans.
+    // 4. REAL scanned rusted trash cans (up on the sidewalks), wet cardboard boxes & jerrycans.
     for (const [bx, bz, rot] of [
-      [19.5, -16.2, 0.4], [-19.4, -9.6, 1.8], [19.4, 7.6, 0.9],
+      [36.6, -29.0, 0.4], [-36.5, -8.0, 1.8], [36.5, 9.0, 0.9], [-9.0, 36.5, 2.6],
     ]) {
-      if (placeProp('trashCan', { height: 0.95 }, bx, 0.14, bz, rot)) {
-        addCollider(bx - 0.32, bx + 0.32, bz - 0.32, bz + 0.32, 1.0, 'bin');
+      if (placeProp('trashCan', { height: 0.95 }, bx, SIDEWALK_Y, bz, rot)) {
+        addCollider(bx - 0.32, bx + 0.32, bz - 0.32, bz + 0.32, 1.2, 'bin');
       }
     }
     for (const [cx, cz, rot, sc] of [
-      [19.1, -15.3, 0.3, 0.55], [-14.6, -5.0, 0.5, 0.52], [3.0, -14.0, 0.2, 0.46],
+      [33.8, -28.2, 0.3, 0.55], [-25.6, -6.4, 0.5, 0.52], [4.5, -26.5, 0.2, 0.46], [19.5, 25.4, 1.1, 0.5],
     ]) {
       placeProp('cardboardBox', { height: sc, castShadow: false }, cx, 0, cz, rot, { shoot: false });
     }
     for (const [jx, jz, rot] of [
-      [4.5, 3.6, 0.7], [-5.8, -1.8, 3.0],
+      [5.1, 5.0, 0.7], [-9.6, -6.6, 3.0], [-26.2, -11.6, 1.4],
     ]) {
       placeProp('jerrycan', { height: 0.48, castShadow: false }, jx, 0, jz, rot, { shoot: false });
     }
 
-    // 5. Abandoned tarped cars matching Blender BakeOccluders exactly.
-    for (const [cx, cz, rot] of [[18.2, -11.8, Math.PI / 2 + 0.05], [-12.5, 18.2, 0.05]]) {
+    // 5. Abandoned tarped cars pulled up along the east and south-west curbs.
+    for (const [cx, cz, rot] of [[30.5, -22.0, Math.PI / 2 + 0.05], [-22.5, 30.0, 0.05]]) {
       const car = placeProp('coveredCar', { height: 1.5 }, cx, 0, cz, rot, { alignLong: true });
-      if (car) propCollider(car, 'car', 0.1);
+      if (car) {
+        propCollider(car, 'car', 0.1);
+        contactBlob(cx, cz, car.length + 1.1, car.width + 1.1, rot);
+      }
     }
 
-    // 6. Fire hydrants on the sidewalk corners beside avenue mouths.
-    for (const [hx, hz, rot] of [[20.8, -7.2, 0.4], [-20.8, 7.2, 2.1], [7.2, 20.8, -1.2]]) {
-      if (placeProp('fireHydrant', { height: 0.82 }, hx, 0.16, hz, rot)) {
-        addCollider(hx - 0.22, hx + 0.22, hz - 0.22, hz + 0.22, 0.98, 'hydrant');
+    // 6. Fire hydrants on the sidewalks beside the avenue mouths.
+    for (const [hx, hz, rot] of [[36.4, -9.5, 0.4], [-36.4, 9.5, 2.1], [9.5, 36.4, -1.2]]) {
+      if (placeProp('fireHydrant', { height: 0.82 }, hx, SIDEWALK_Y, hz, rot)) {
+        addCollider(hx - 0.22, hx + 0.22, hz - 0.22, hz + 0.22, 1.05, 'hydrant');
       }
     }
 
     // 7. Loose oil drums (cold, no fire).
-    for (const [bx, bz] of [[-17.2, 4.2], [9.2, 16.5], [-5.4, -19.8]]) {
+    for (const [bx, bz] of [[-27.6, 4.9], [17.5, 23.5], [-7.4, -30.5], [29.2, -3.4]]) {
       if (placeDrum(bx, bz, bx + bz * 2.3)) {
         addCollider(bx - 0.32, bx + 0.32, bz - 0.32, bz + 0.32, 0.96, 'barrel');
       }
     }
 
-    // 7b. Cement sacks dumped beside the west sandbag checkpoint.
-    cementStack(-12.8, 4.9, 0.12, 4);
-    cementStack(-12.85, -5.0, -0.3, 3);
+    // 7b. Cement sacks dumped on the road side of the west sandbag checkpoint.
+    cementStack(CP_X + 0.8, 6.6, 0.12, 4);
+    cementStack(CP_X + 0.75, -6.7, -0.3, 3);
+
+    // 7c. Scanned ammo tins & medical boxes: behind the Armory, at the checkpoint, by the MRAP tailgate.
+    for (const [key, dim, ax, az, rot] of [
+      ['ammoBox', 0.46, 15.75, 4.35, 0.4],
+      ['ammoBox', 0.46, 15.5, 0.7, -0.3],
+      ['medicalBox', 0.52, 16.2, 3.9, 1.2],
+      ['medicalBox', 0.52, -25.5, 5.0, 0.3],
+      ['ammoBox', 0.46, -25.6, -4.5, 2.0],
+      ['ammoBox', 0.46, 13.9, -17.6, 0.9],
+    ]) {
+      const box = placeProp(key, { maxDim: dim }, ax, 0, az, rot);
+      if (box) propCollider(box, 'crate', 0.02);
+    }
 
     // 8. Old tyres leaned against jersey barriers and stacked along curbs.
     const LEAN = 1.22;
@@ -2041,10 +2306,11 @@ export function createEnvironment(scene, textures, assets = null) {
       t.holder.position.y = y + (lean ? radius * Math.sin(a) + (thick / 2) * Math.cos(a) : thick / 2);
     };
     for (const [bx, bz, rot, side, along] of [
-      [12.2, 4.8, 1.52, -1, 0.5],
-      [-7.5, 6.2, -0.55, 1, -0.6],
-      [2.5, 16.3, 0.12, -1, 0.5],
-      [-3.6, -14.2, 0.28, 1, 0.4],
+      [18.2, 6.6, 1.52, -1, 0.5],
+      [-10.5, 7.8, -0.55, 1, -0.6],
+      [1.5, 29.3, 0.12, -1, 0.5],
+      [-4.6, -27.2, 0.28, 1, 0.4],
+      [27.0, -12.5, 1.2, 1, -0.4],
     ]) {
       const off = side * 0.48;
       addTyre(
@@ -2055,28 +2321,57 @@ export function createEnvironment(scene, textures, assets = null) {
         true,
       );
     }
-    addTyre(19.2, 0, 9.6, 0.3, false);
-    addTyre(19.26, 0.2, 9.66, 1.4, false);
-    addTyre(-19.1, 0, -15.5, 2.2, false);
-    addTyre(-8.4, 0, 19.2, 0.9, false);
+    addTyre(33.6, 0, 12.0, 0.3, false);
+    addTyre(33.66, 0.2, 12.06, 1.4, false);
+    addTyre(-33.5, 0, -24.0, 2.2, false);
+    addTyre(-12.5, 0, 33.4, 0.9, false);
+    addTyre(13.2, 0, -18.4, 1.7, false);
   }
 
   /* ------------------- facade dressing & micro-atmosphere ----------------- */
 
   if (usingBakedShell) {
     // Scanned air-conditioner boxes bracketed to the East & West tenement walls.
-    for (const [sx, y, z] of [[1, 4.6, -9.6], [1, 7.2, 11.5], [-1, 7.2, -11.0], [-1, 4.6, 9.5]]) {
-      const ac = placeProp('airconUnit', { height: 0.78 }, sx * 23.1, y, z, (sx * Math.PI) / 2, { alignLong: true });
-      if (ac) rustB.add(sx * 23.3, y - 0.03, z, 0.5, 0.05, ac.length * 0.9);
+    // (kept clear of the neon light-boxes at W z=-13.5 / 31.75 and E z=15.25, and above the awnings).
+    for (const [sx, y, z] of [
+      [1, 7.4, -24.0], [1, 8.6, 28.5], [1, 6.9, -9.4],
+      [-1, 7.6, -24.5], [-1, 8.2, 11.0], [-1, 9.4, 25.5],
+    ]) {
+      const ac = placeProp('airconUnit', { height: 0.78 }, sx * (FRONT - 0.4), y, z, (sx * Math.PI) / 2, { alignLong: true });
+      if (ac) rustB.add(sx * (FRONT - 0.2), y - 0.03, z, 0.5, 0.05, ac.length * 0.9);
     }
 
-    // Muted warm backlit interiors set just behind the facade plane, inside upper window alcoves.
-    const interiorMat = new THREE.MeshBasicMaterial({ map: D.windowLit, color: 0x8e5f3a });
-    const interiorGeo = new THREE.PlaneGeometry(1.1, 1.5);
-    for (const [sx, y, z] of [[1, 8.9, -10.9], [1, 5.7, 14.2], [-1, 5.7, -14.0], [-1, 8.9, 8.0]]) {
+    // Muted warm backlit interiors laid over individual recessed glazing bays of the baked facades
+    // (centres / sizes derived from build_block(): glazing face sits 0.32m behind the facade plane).
+    const interiorMat = new THREE.MeshBasicMaterial({
+      map: D.windowLit,
+      color: 0x8e5f3a,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const interiorGeo = new THREE.PlaneGeometry(1, 1);
+    const INSET = FRONT + 0.3;
+    for (const [side, along, y, w, h] of [
+      ['E', -24.875, 10.5, 2.5, 2.2],
+      ['E', 28.45, 6.75, 2.55, 2.3],
+      ['W', -15.125, 13.9, 2.5, 2.04],
+      ['W', 28.45, 10.5, 2.55, 2.2],
+      ['S', 15.25, 6.85, 2.55, 2.5],
+      ['S', -18.55, 14.3, 2.55, 2.2],
+    ]) {
       const win = new THREE.Mesh(interiorGeo, interiorMat);
-      win.position.set(sx * (FRONT + 0.14), y, z);
-      win.rotation.y = (-sx * Math.PI) / 2;
+      win.scale.set(w, h, 1);
+      if (side === 'E') {
+        win.position.set(INSET, y, along);
+        win.rotation.y = -Math.PI / 2;
+      } else if (side === 'W') {
+        win.position.set(-INSET, y, along);
+        win.rotation.y = Math.PI / 2;
+      } else {
+        win.position.set(along, y, INSET);
+        win.rotation.y = Math.PI;
+      }
       win.raycast = () => {};
       group.add(win);
     }
@@ -2096,16 +2391,24 @@ export function createEnvironment(scene, textures, assets = null) {
       span(ax, ay, az, bx, by, bz, sag);
       span(ax, ay - 0.22, az, bx, by - 0.22, bz, sag + 0.28);
     };
-    const L = 8.8;
-    const H = 6.05;
+    const L = 11; // streetlamp column X
+    const H = 7.3; // lamp-head height
     const W = FRONT - 0.05;
-    twin(-L, H, -L, L, H, -L, 0.8);
-    twin(-L, H, L, L, H, L, 0.95);
-    twin(L, H, -L, W, 9.4, -12.6, 0.9);
-    twin(L, H, L, W, 9.0, 12.2, 1.1);
-    twin(-L, H, -L, -W, 9.2, -12.2, 1.0);
-    twin(-L, H, L, -W, 9.6, 12.8, 0.85);
-    span(-W, 10.4, 16.6, W, 9.8, 17.6, 2.4, 28);
+    // across the boulevard between each lamp pair
+    twin(-L, H, -24, L, H, -24, 1.0);
+    twin(-L, H, 0, L, H, 0, 0.8);
+    twin(-L, H, 24, L, H, 24, 1.15);
+    // along the boulevard, lamp to lamp
+    for (const s of [-1, 1]) {
+      span(s * L, H - 0.1, -24, s * L, H - 0.1, 0, 1.3, 22);
+      span(s * L, H - 0.1, 0, s * L, H - 0.1, 24, 1.45, 22);
+    }
+    // service drops out to the tenement facades
+    twin(L, H, -24, W, 11.4, -27.0, 1.6);
+    twin(L, H, 24, W, 10.6, 27.2, 1.9);
+    twin(-L, H, -24, -W, 11.0, -26.4, 1.75);
+    twin(-L, H, 24, -W, 11.6, 28.0, 1.5);
+    span(-W, 12.6, 8.4, W, 11.8, 9.6, 3.6, 40);
     const wireGeo = new THREE.BufferGeometry();
     wireGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
     const wires = new THREE.LineSegments(wireGeo, new THREE.LineBasicMaterial({ color: 0x07080a }));
@@ -2136,16 +2439,22 @@ export function createEnvironment(scene, textures, assets = null) {
 
   /* ------------------------------ perimeter ------------------------------ */
 
-  addCollider(-32, 32, -32, -ARENA, 30, 'perimeter');
-  addCollider(-32, 32, ARENA, 32, 30, 'perimeter');
-  addCollider(-32, -ARENA, -32, 32, 30, 'perimeter');
-  addCollider(ARENA, 32, -32, 32, 30, 'perimeter');
+  const OUTER = ROAD_HALF + 10;
+  addCollider(-OUTER, OUTER, -OUTER, -ARENA, 30, 'perimeter');
+  addCollider(-OUTER, OUTER, ARENA, OUTER, 30, 'perimeter');
+  addCollider(-OUTER, -ARENA, -OUTER, OUTER, 30, 'perimeter');
+  addCollider(ARENA, OUTER, -OUTER, OUTER, 30, 'perimeter');
 
+  // 19 shadowed spawn points ringing the district, all inside [-33..33] and clear of every collider.
   [
-    [-15.5, -21.0], [-3.2, -21.0], [3.2, -21.0], [15.5, -21.0],
-    [19.5, -16.0], [19.5, -6.0], [19.5, 6.5], [19.5, 18.0],
-    [-19.5, -16.5], [-19.5, 0.0], [-19.5, 16.5],
-    [-15.0, 20.5], [0.0, 20.5], [16.0, 20.5],
+    // north: out of the dark under the three viaduct arches (piers at x = +-13.6 are avoided)
+    [-27.0, -32.5], [-19.5, -33.0], [-5.5, -33.0], [5.5, -33.0], [19.5, -33.0], [27.0, -32.5],
+    // west side alleys (the middle one pours through the checkpoint gate)
+    [-33.0, -28.0], [-33.0, -13.5], [-33.0, 0.0], [-33.0, 15.0], [-33.0, 27.5],
+    // east side alleys
+    [33.0, -30.5], [32.5, -16.0], [33.0, 1.5], [33.0, 19.5],
+    // south avenue mouth, either side of the gate chicane
+    [-17.5, 33.0], [-4.0, 33.0], [4.0, 33.0], [17.0, 33.0],
   ].forEach(([x, z]) => spawnPoints.push(new THREE.Vector3(x, 0, z)));
 
   // Finalise instanced batches.
@@ -2215,8 +2524,8 @@ export function createEnvironment(scene, textures, assets = null) {
       rainZ[i] = z;
 
       const o = i * 6;
-      // sheltered under the overpass deck
-      const sheltered = z < -17.4 && z > -26.2 && y < 10.6 && x > -24.5 && x < 24.5;
+      // sheltered under the viaduct deck
+      const sheltered = z < VIADUCT.zFront && z > VIADUCT.zBack && y < VIADUCT.deck && x > -ROAD_HALF && x < ROAD_HALF;
       const len = sheltered ? 0 : 0.45 + v * 0.022;
       const k = len / v;
       rainPos[o] = x - WIND_X * k;
@@ -2242,12 +2551,14 @@ export function createEnvironment(scene, textures, assets = null) {
   });
   const mistGeo = new THREE.PlaneGeometry(1, 1);
   const mist = [];
-  for (let i = 0; i < 14; i++) {
+  // Same sheet density as before, spread over the larger district (wraps at +-MIST_WRAP).
+  const MIST_WRAP = 48;
+  for (let i = 0; i < 24; i++) {
     const m = new THREE.Mesh(mistGeo, mistMat);
-    const s = rr(13, 22);
+    const s = rr(14, 25);
     m.scale.set(s, s, 1);
     m.rotation.set(-Math.PI / 2 + rr(-0.06, 0.06), 0, rr(0, TAU));
-    m.position.set(rr(-36, 36), rr(0.3, 0.95), rr(-36, 36));
+    m.position.set(rr(-MIST_WRAP, MIST_WRAP), rr(0.3, 0.95), rr(-MIST_WRAP, MIST_WRAP));
     m.renderOrder = 2;
     group.add(m);
     mist.push({ m, vx: rr(-0.55, -0.2), vz: rr(0.05, 0.3), spin: rr(-0.03, 0.03), y: m.position.y, ph: rr(0, TAU) });
@@ -2303,7 +2614,8 @@ export function createEnvironment(scene, textures, assets = null) {
       }
       if (!moved) break;
     }
-    const lim = ARENA - radius;
+    // Hard district clamp: bodies stay on the asphalt, just inside the curb line (SW_IN = 35.5).
+    const lim = Math.min(PLAYER_CLAMP, ARENA_LIMIT - radius * 0.5);
     if (pos.x < -lim) pos.x = -lim;
     else if (pos.x > lim) pos.x = lim;
     if (pos.z < -lim) pos.z = -lim;
@@ -2348,8 +2660,9 @@ export function createEnvironment(scene, textures, assets = null) {
       const bl = Math.pow(Math.max(0, Math.sin(ph + Math.PI)), 2) * strobe;
       b.redLight.intensity = 3 + r * 110;
       b.blueLight.intensity = 3 + bl * 120;
-      b.redLight.position.x = -0.3 + Math.cos(ph) * 0.3;
-      b.blueLight.position.x = -0.3 - Math.cos(ph) * 0.3;
+      // rotating-beacon sweep along the car's length (local Z on the hero GLB, X on the fallback sedan)
+      b.redLight.position[b.axis] = b.centre + Math.cos(ph) * 0.3;
+      b.blueLight.position[b.axis] = b.centre - Math.cos(ph) * 0.3;
       b.redMat.emissiveIntensity = 0.3 + r * 7;
       b.blueMat.emissiveIntensity = 0.3 + bl * 7;
       b.redGlow.material.opacity = 0.1 + r * 0.9;
@@ -2520,8 +2833,8 @@ export function createEnvironment(scene, textures, assets = null) {
       m.visible = quality !== 'medium' || i % 2 === 0;
       m.position.x += c.vx * dt;
       m.position.z += c.vz * dt;
-      if (m.position.x < -40) m.position.x += 80;
-      if (m.position.z > 40) m.position.z -= 80;
+      if (m.position.x < -MIST_WRAP) m.position.x += MIST_WRAP * 2;
+      if (m.position.z > MIST_WRAP) m.position.z -= MIST_WRAP * 2;
       m.position.y = c.y + Math.sin(elapsed * 0.3 + c.ph) * 0.12;
       m.rotation.z += c.spin * dt;
     }
@@ -2531,6 +2844,29 @@ export function createEnvironment(scene, textures, assets = null) {
     redLampMat.emissiveIntensity = (elapsed * 0.8) % 1 < 0.35 ? 3.2 : 0.35;
     flood.light.intensity = flood.base * (0.97 + 0.03 * Math.sin(elapsed * 100));
 
+    // --- armory beacon, storefront neon, road flares ------------------------------------
+    {
+      const pulse = 0.9 + 0.1 * Math.sin(elapsed * 2.4);
+      armory.light.intensity = armory.base * pulse;
+      armory.glow.material.opacity = 0.42 * pulse;
+
+      // the MOTEL tube has a failing ballast; the amber / red signs just breathe very slightly
+      const buzz = Math.sin(elapsed * 31) * Math.sin(elapsed * 4.7) > 0.72 ? 0.4 : 1;
+      neonCyanMat.emissiveIntensity = NEON_INTENSITY * buzz;
+      for (let i = 0; i < neonGlows.length; i++) {
+        const n = neonGlows[i];
+        n.sp.material.opacity = n.base * (n.cyan ? buzz : 0.94 + 0.06 * Math.sin(elapsed * 1.7 + n.ph));
+      }
+
+      for (let i = 0; i < roadFlares.length; i++) {
+        const f = roadFlares[i];
+        const k = 0.72 + 0.28 * Math.sin(elapsed * 27 + f.ph) * Math.sin(elapsed * 11.3 + f.ph * 2);
+        f.sp.material.opacity = 0.75 * k;
+        const s = 0.9 + 0.5 * k;
+        f.sp.scale.set(s, s, 1);
+      }
+    }
+
     // --- storm lightning -----------------------------------------------------------
     lightningTimer -= dt;
     if (lightningTimer <= 0 && flashAge < 0) {
@@ -2539,7 +2875,7 @@ export function createEnvironment(scene, textures, assets = null) {
       result.lightningTriggered = true;
       bgBase = scene.backgroundIntensity ?? 1;
       const a = Math.random() * TAU;
-      bolt.position.set(Math.cos(a) * 104, 30 + Math.random() * 14, Math.sin(a) * 104);
+      bolt.position.set(Math.cos(a) * 110, 38 + Math.random() * 16, Math.sin(a) * 110);
     }
     let flash = 0;
     if (flashAge >= 0) {
@@ -2566,5 +2902,16 @@ export function createEnvironment(scene, textures, assets = null) {
     return result;
   }
 
-  return { group, colliders, spawnPoints, shootableMeshes, resolveCollision, update };
+  return {
+    group,
+    colliders,
+    spawnPoints,
+    shootableMeshes,
+    resolveCollision,
+    update,
+    // In-world Quarantine Armory buy station ([E] prompt anchor) + clean movement clamp for
+    // main.js / controller.js.
+    armoryPos,
+    arenaLimit: ARENA_LIMIT,
+  };
 }

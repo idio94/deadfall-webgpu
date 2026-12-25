@@ -43,6 +43,11 @@ const BASE_MODEL_PATHS = {
   heroBurntSedan: './models/hero_props/hero_burnt_sedan.glb',
   heroArmoryStation: './models/hero_props/hero_armory_station.glb',
   heroTrafficGantry: './models/hero_props/hero_traffic_gantry.glb',
+  heroPowerCore: './models/defenses/hero_power_core.glb',
+  turretSentry: './models/defenses/turret_sentry.glb',
+  turretTesla: './models/defenses/turret_tesla.glb',
+  turretFlamer: './models/defenses/turret_flamer.glb',
+  defenseBarricade: './models/defenses/defense_barricade.glb',
 };
 
 const LIGHTMAP_URLS = {
@@ -78,6 +83,11 @@ const NO_CAST_SHADOW = new Set([
   'heroBurntSedan',
   'heroArmoryStation',
   'heroTrafficGantry',
+  'heroPowerCore',
+  'turretSentry',
+  'turretTesla',
+  'turretFlamer',
+  'defenseBarricade',
   'ammoBox',
   'medicalBox',
   'militaryCrate',
@@ -100,6 +110,9 @@ const PISTOL_KEEP = new Set([
 const RIFLE_EXCLUDE = new Set([
   'bolt_action_rifle_7_62_bullet_54mm',
 ]);
+
+// Emissive tower-defense materials that must reach the renderer exactly as authored in Blender.
+const TD_EMISSIVE_MATERIAL = /^TD_.*Glow|^TD_PilotBlue/;
 
 function prepareStaticModel(scene, key) {
   if (key === 'servicePistol') {
@@ -129,6 +142,9 @@ function prepareStaticModel(scene, key) {
 
   const shouldCast = !NO_CAST_SHADOW.has(key);
   const muteBright = key === 'barrel' || key === 'jerrycan';
+  // Tower-defense GLBs: child node names (CoreRotor, CoreBeacon, Head, Base) are never renamed,
+  // flattened or removed here, and their emissive materials (TD_*Glow, TD_PilotBlue) are left
+  // exactly as authored (emissive colour + emissiveIntensity untouched) so they stay vivid.
   scene.traverse((obj) => {
     if (!obj.isMesh) return;
     obj.castShadow = shouldCast;
@@ -136,6 +152,7 @@ function prepareStaticModel(scene, key) {
     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
     for (const m of mats) {
       if (!m) continue;
+      if (TD_EMISSIVE_MATERIAL.test(m.name || '')) continue;
       if ('envMapIntensity' in m) m.envMapIntensity = 0.92;
       if (muteBright && m.color) {
         m.color.multiplyScalar(0.68);

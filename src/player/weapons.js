@@ -1722,8 +1722,8 @@ export class WeaponSystem {
     this.flares = 2;
     this.weaponIndex = DEFAULT_WEAPON_INDEX;
     this._pendingIndex = DEFAULT_WEAPON_INDEX;
-    this._switchPhase = 2; // raise the weapon into view
-    this._switchT = 1;
+    this._switchPhase = 0; // weapon starts ready and visible on frame 0
+    this._switchT = 0;
     this._reload = null;
     this._fireCooldown = 0;
     this._queuedShot = 0;

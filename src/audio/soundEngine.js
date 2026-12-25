@@ -39,6 +39,11 @@ export class SoundEngine {
     this._lastHordeAt = -10;
     this._lastZombieStepAt = -10;
     this._lastCrunchAt = -10;
+    // tower-defense rate limiters (AudioContext seconds)
+    this._lastSentryAt = -10;
+    this._lastTeslaAt = -10;
+    this._lastFlamerAt = -10;
+    this._lastCoreAlertAt = -10;
   }
 
   // ───────────────────────────────────────────────────────────── lifecycle
@@ -374,6 +379,21 @@ export class SoundEngine {
     this._noise(v, { t: t2, dur: 0.065, gain: 0.7, type: 'bandpass', freq: 1500, freqEnd: 950, q: 1.4 });
     this._metal(v, t2, [1720, 2890, 4130], 0.055, 0.13);
     this._tone(v, { t: t2, dur: 0.08, gain: 0.4, type: 'triangle', freq: 210, freqEnd: 90 });
+  }
+
+  /**
+   * Distance cue for world-placed emitters (turrets): quieter, duller, wetter and wider
+   * the further away. `ref` is the distance at which the level has halved.
+   */
+  _distGain(dist, ref = 14) {
+    const d = Math.max(0, Number.isFinite(dist) ? dist : 0);
+    return {
+      d,
+      att: 1 / (1 + Math.pow(d / ref, 1.6)),
+      lowpass: 900 + 9000 / (1 + d / 10),
+      send: Math.min(0.7, 0.16 + d / 60),
+      pan: rand(-1, 1) * Math.min(0.6, 0.1 + d / 40),
+    };
   }
 
   // ─────────────────────────────────────────────────────────────── weapons
@@ -1249,6 +1269,235 @@ export class SoundEngine {
       }
     }
     this._zombieVoices.push(t + dur);
+  }
+
+  // ──────────────────────────────────────────────────────── tower defense
+
+  /** Dual-barrel 7.62mm sentry: two tight snaps a few ms apart + feed-mechanism clack. */
+  playSentryShot(dist = 10) {
+    if (!this._ready()) return;
+    const now = this.ctx.currentTime;
+    if (now < this._lastSentryAt + 0.055) return;
+    const { att, lowpass, send, pan } = this._distGain(dist, 16);
+    if (att < 0.02) return;
+    this._lastSentryAt = now;
+    const t = now + 0.001;
+    const v = this._voice({ gain: 0.5 * att, pan, send, drive: 6, lowpass });
+    for (let i = 0; i < 2; i++) {
+      const tb = t + i * 0.021;
+      const r = rand(0.95, 1.05) * (i ? 1.07 : 1);
+      const g = i ? 0.72 : 1;
+      this._noise(v, { t: tb, dur: 0.035, gain: 0.9 * g, attack: 0.0005, type: 'highpass', freq: 2600 * r, q: 0.5 });
+      this._noise(v, { t: tb, dur: 0.09, gain: 0.8 * g, type: 'bandpass', freq: 1500 * r, freqEnd: 520, q: 0.8 });
+      this._tone(v, { t: tb, dur: 0.08, gain: 0.8 * g, type: 'triangle', freq: 190 * r, freqEnd: 60 });
+    }
+    // servo-driven bolt / link ejection
+    this._metal(v, t + 0.034, [2100, 3550, 5600], 0.028, 0.07, 0.6);
+    const tail = this._voice({ gain: 0.16 * att, pan, send: Math.min(0.9, send + 0.4), lowpass });
+    this._noise(tail, { t: t + 0.008, dur: 0.26, gain: 0.5, attack: 0.006, type: 'lowpass', freq: 2600, freqEnd: 480 });
+  }
+
+  /** High-voltage arc whip: bright noise crack + FM snap diving in pitch + crackle tail. */
+  playTeslaZap(dist = 10) {
+    if (!this._ready()) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    if (now < this._lastTeslaAt + 0.09) return;
+    const { att, lowpass, send, pan } = this._distGain(dist, 16);
+    if (att < 0.02) return;
+    this._lastTeslaAt = now;
+    const t = now + 0.001;
+    const r = rand(0.9, 1.12);
+    const v = this._voice({ gain: 0.5 * att, pan, send: Math.min(0.8, send + 0.1), drive: 4, lowpass: lowpass * 1.4 });
+    // arc strike
+    this._noise(v, { t, dur: 0.05, gain: 0.9, attack: 0.0004, type: 'highpass', freq: 4200, q: 0.5 });
+    this._noise(v, { t, dur: 0.16, gain: 0.7, attack: 0.0008, type: 'bandpass', freq: 6500 * r, freqEnd: 1800, q: 2.2 });
+    // FM electric snap: carrier and modulator both plunge
+    const snap = 0.14;
+    const car = this._tone(v, { t, dur: snap, gain: 0.5, attack: 0.0006, type: 'sawtooth', freq: 2400 * r, freqEnd: 140 });
+    const mod = ctx.createOscillator();
+    mod.type = 'square';
+    mod.frequency.setValueAtTime(hz(1650 * r), t);
+    mod.frequency.exponentialRampToValueAtTime(90, t + snap);
+    const depth = ctx.createGain();
+    depth.gain.setValueAtTime(1800, t);
+    depth.gain.exponentialRampToValueAtTime(40, t + snap);
+    mod.connect(depth).connect(car.osc.frequency);
+    mod.start(t);
+    mod.stop(t + snap + 0.06);
+    // ionised-air crackle
+    for (let i = 0; i < 5; i++) {
+      this._noise(v, {
+        t: t + 0.03 + Math.random() * 0.16, dur: rand(0.006, 0.014), gain: rand(0.2, 0.5),
+        attack: 0.0004, type: 'highpass', freq: rand(3000, 7000),
+      });
+    }
+    // transformer hum bleeding through
+    this._tone(v, { t, dur: 0.18, gain: 0.12, attack: 0.004, type: 'square', freq: 118, freqEnd: 96, hold: true });
+  }
+
+  /** Pressurised napalm: gas whoosh + low-mid roar + crackle. Bursts overlap into a stream. */
+  playFlamerBurst(dist = 10) {
+    if (!this._ready()) return;
+    const now = this.ctx.currentTime;
+    if (now < this._lastFlamerAt + 0.16) return;
+    const { att, lowpass, send, pan } = this._distGain(dist, 14);
+    if (att < 0.02) return;
+    this._lastFlamerAt = now;
+    const t = now + 0.001;
+    const v = this._voice({ gain: 0.5 * att, pan, send, drive: 3, lowpass });
+    // gas jet
+    this._noise(v, { t, dur: 0.4, gain: 0.55, attack: 0.03, type: 'bandpass', freq: rand(850, 1000), freqEnd: 2600, q: 0.8, hold: true });
+    this._noise(v, { t, dur: 0.3, gain: 0.14, attack: 0.02, type: 'highpass', freq: 4800, hold: true });
+    // rolling flame body
+    this._noise(v, { t, dur: 0.46, gain: 0.9, attack: 0.05, type: 'lowpass', freq: 520, freqEnd: 300, brown: true, hold: true });
+    this._noise(v, { t, dur: 0.44, gain: 0.5, attack: 0.06, type: 'bandpass', freq: rand(230, 290), q: 1.1, brown: true, hold: true });
+    this._tone(v, { t, dur: 0.42, gain: 0.22, attack: 0.05, freq: 62, freqEnd: 48, hold: true });
+    // fuel crackle
+    for (let i = 0; i < 5; i++) {
+      this._noise(v, {
+        t: t + rand(0.03, 0.4), dur: rand(0.012, 0.03), gain: rand(0.15, 0.4),
+        attack: 0.0008, type: 'bandpass', freq: rand(500, 1600), q: 3,
+      });
+    }
+  }
+
+  /** Hydraulic base slamming into the asphalt, lock engaging, rising confirmation chime. */
+  playBuildPlace() {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime + 0.001;
+    const v = this._voice({ gain: 0.75, send: 0.2, drive: 5 });
+    // heavy thud
+    this._tone(v, { t, dur: 0.22, gain: 0.9, freq: 120, freqEnd: 40 });
+    this._noise(v, { t, dur: 0.16, gain: 0.7, type: 'lowpass', freq: 800, freqEnd: 170, brown: true });
+    this._metal(v, t, [420, 705, 1130], 0.12, 0.14, 0.4);
+    // hydraulic ram bleeding off
+    this._noise(v, { t: t + 0.02, dur: 0.22, gain: 0.3, attack: 0.02, type: 'bandpass', freq: 2400, freqEnd: 900, q: 1.1 });
+    // lock pins
+    this._metal(v, t + 0.12, [1650, 2780, 4400], 0.045, 0.12, 0.8);
+    this._tone(v, { t: t + 0.12, dur: 0.05, gain: 0.25, type: 'triangle', freq: 250, freqEnd: 130 });
+    // rising confirmation chime (E5 -> B5 -> E6)
+    const c = this._voice({ gain: 0.4, send: 0.32 });
+    this._tone(c, { t: t + 0.2, dur: 0.14, gain: 0.2, attack: 0.003, type: 'triangle', freq: 659.25 });
+    this._tone(c, { t: t + 0.29, dur: 0.16, gain: 0.21, attack: 0.003, type: 'triangle', freq: 987.77 });
+    this._tone(c, { t: t + 0.38, dur: 0.36, gain: 0.23, attack: 0.003, type: 'triangle', freq: 1318.5 });
+    this._tone(c, { t: t + 0.38, dur: 0.28, gain: 0.06, attack: 0.003, type: 'sine', freq: 2637 });
+  }
+
+  /** Accelerating pneumatic ratchet, air release, then a bright stepped power-up chord. */
+  playBuildUpgrade() {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime + 0.001;
+    const v = this._voice({ gain: 0.6, send: 0.16 });
+    // ratchet teeth, speeding up and rising
+    let tc = t;
+    for (let i = 0; i < 7; i++) {
+      const f = 1500 + i * 190;
+      this._metal(v, tc, [f, f * 1.66], 0.02, 0.09, 0.9);
+      tc += 0.05 - i * 0.004;
+    }
+    // pneumatic drive under the ratchet + exhaust puff
+    this._noise(v, { t, dur: 0.3, gain: 0.22, attack: 0.04, type: 'bandpass', freq: 1400, freqEnd: 3200, q: 1.2, hold: true });
+    this._noise(v, { t: tc, dur: 0.14, gain: 0.4, attack: 0.002, type: 'highpass', freq: 3400, q: 0.5 });
+    this._tone(v, { t: tc, dur: 0.08, gain: 0.35, type: 'triangle', freq: 210, freqEnd: 100 });
+    // charge sweep into the chord
+    const c = this._voice({ gain: 0.42, send: 0.35 });
+    this._tone(c, { t: t + 0.05, dur: 0.34, gain: 0.07, attack: 0.2, type: 'sine', freq: 330, freqEnd: 1320, hold: true });
+    // two-tone harmonic chord: A5+E6, then C#6+A6
+    const t1 = t + 0.36;
+    const t2 = t + 0.48;
+    this._tone(c, { t: t1, dur: 0.22, gain: 0.18, attack: 0.003, type: 'triangle', freq: 880 });
+    this._tone(c, { t: t1, dur: 0.22, gain: 0.14, attack: 0.003, type: 'triangle', freq: 1318.5 });
+    this._tone(c, { t: t2, dur: 0.5, gain: 0.2, attack: 0.003, type: 'triangle', freq: 1108.73 });
+    this._tone(c, { t: t2, dur: 0.5, gain: 0.17, attack: 0.003, type: 'triangle', freq: 1760 });
+    this._tone(c, { t: t2, dur: 0.36, gain: 0.05, attack: 0.003, type: 'sine', freq: 3520 });
+  }
+
+  /** Mount disengaging + pressure dump, then a crisp credit-register chime. */
+  playBuildSell() {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime + 0.001;
+    const v = this._voice({ gain: 0.6, send: 0.14 });
+    // disengage click
+    this._metal(v, t, [1500, 2500, 3900], 0.035, 0.13, 0.9);
+    this._tone(v, { t, dur: 0.07, gain: 0.35, type: 'triangle', freq: 240, freqEnd: 110 });
+    // pressure dump, falling
+    this._noise(v, { t: t + 0.02, dur: 0.16, gain: 0.28, attack: 0.008, type: 'bandpass', freq: 2600, freqEnd: 800, q: 1.1 });
+    this._metal(v, t + 0.07, [1100, 1900], 0.03, 0.08, 0.7);
+    // register: two bright bell strikes (G6 -> C7) with inharmonic partials
+    const c = this._voice({ gain: 0.4, send: 0.3 });
+    const bell = (tb, f, g, dur) => {
+      this._tone(c, { t: tb, dur, gain: g, attack: 0.001, type: 'triangle', freq: f });
+      this._tone(c, { t: tb, dur: dur * 0.7, gain: g * 0.35, attack: 0.001, type: 'sine', freq: f * 2.76 });
+      this._tone(c, { t: tb, dur: dur * 0.45, gain: g * 0.2, attack: 0.001, type: 'sine', freq: f * 5.4 });
+    };
+    bell(t + 0.15, 1567.98, 0.2, 0.12);
+    bell(t + 0.225, 2093, 0.22, 0.42);
+    this._noise(c, { t: t + 0.15, dur: 0.02, gain: 0.12, attack: 0.0005, type: 'highpass', freq: 6000 });
+  }
+
+  /** Urgent double-beep klaxon. Self-limited to once every 2.2s. */
+  playCoreAlert() {
+    if (!this._ready()) return;
+    const now = this.ctx.currentTime;
+    if (now < this._lastCoreAlertAt + 2.2) return;
+    this._lastCoreAlertAt = now;
+    const t = now + 0.001;
+    const v = this._voice({ gain: 0.42, send: 0.3, drive: 3, lowpass: 3400 });
+    for (let i = 0; i < 2; i++) {
+      const tb = t + i * 0.23;
+      this._tone(v, { t: tb, dur: 0.16, gain: 0.4, attack: 0.004, type: 'square', freq: 932.33, hold: true });
+      this._tone(v, { t: tb, dur: 0.16, gain: 0.3, attack: 0.004, type: 'sawtooth', freq: 698.46, hold: true });
+      this._tone(v, { t: tb, dur: 0.16, gain: 0.3, attack: 0.004, type: 'sine', freq: 116.5, hold: true });
+      this._noise(v, { t: tb, dur: 0.012, gain: 0.25, attack: 0.0005, type: 'bandpass', freq: 1800, q: 1.5 });
+    }
+  }
+
+  /** Wave 5 Alpha Juggernaut: sub-bass war-horn cluster under a dissonant metal screech. */
+  playBossHorn() {
+    if (!this._ready()) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime + 0.02;
+    const dur = 3.6;
+    const root = 38.89; // Eb1
+
+    const v = this._voice({
+      gain: 0.6, send: 0.75, drive: 5,
+      echo: { taps: [0.42, 0.85], gain: 0.3, lowpass: 900, spread: 0.7 },
+    });
+    this._horn(v, t, dur, root, true);
+    // second horn a semitone above: the beating cluster is what makes it feel wrong
+    const v2 = this._voice({ gain: 0.3, send: 0.8, drive: 4, pan: rand(-0.3, 0.3) });
+    this._horn(v2, t + 0.09, dur - 0.2, root * 1.0595, true);
+
+    const sub = this._voice({ gain: 0.8, send: 0.1 });
+    this._tone(sub, { t, dur, gain: 0.6, attack: 0.5, freq: root, freqEnd: root * 0.94, hold: true });
+    this._tone(sub, { t, dur, gain: 0.45, attack: 0.6, freq: root * 1.06, freqEnd: root, hold: true });
+    this._tone(sub, { t, dur: 0.7, gain: 0.6, attack: 0.02, freq: 60, freqEnd: 24 }); // ground shock
+
+    // dissonant metallic screech: minor-second saw pair with accelerating vibrato + scraped steel
+    const ts = t + 0.7;
+    const sd = 2.4;
+    const side = Math.random() < 0.5 ? -1 : 1;
+    const s = this._voice({ gain: 0.3, pan: side * 0.5, panTo: -side * 0.4, t: ts, dur: sd, send: 0.9, drive: 6, lowpass: 5200 });
+    const vib = ctx.createOscillator();
+    vib.frequency.setValueAtTime(5, ts);
+    vib.frequency.linearRampToValueAtTime(13, ts + sd);
+    const vibDepth = ctx.createGain();
+    vibDepth.gain.setValueAtTime(6, ts);
+    vibDepth.gain.linearRampToValueAtTime(38, ts + sd);
+    vib.connect(vibDepth);
+    for (const [f0, f1, g] of [[1244.5, 1090, 0.2], [1318.5, 1172, 0.17], [1865, 1640, 0.07]]) {
+      const o = this._tone(s, { t: ts, dur: sd, gain: g, attack: 0.5, type: 'sawtooth', freq: f0, freqEnd: f1, hold: true });
+      vibDepth.connect(o.osc.frequency);
+    }
+    vib.start(ts);
+    vib.stop(ts + sd + 0.1);
+    this._noise(s, { t: ts, dur: sd, gain: 0.5, attack: 0.6, type: 'bandpass', freq: 3100, freqEnd: 1900, q: 6, hold: true });
+    this._noise(s, { t: ts + 0.2, dur: sd - 0.4, gain: 0.3, attack: 0.5, type: 'bandpass', freq: 2210, freqEnd: 2650, q: 9, hold: true });
+    // struck hull plate ringing underneath
+    const m = this._voice({ gain: 0.4, send: 0.9, pan: -side * 0.3 });
+    this._metal(m, t + 0.02, [311, 523, 829, 1320], 1.2, 0.1, 0.3);
   }
 
   // ──────────────────────────────────────────────────────────────── world

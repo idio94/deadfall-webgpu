@@ -11,6 +11,7 @@ import { VFXManager } from './vfx/effects.js';
 import { WeaponSystem, WEAPON_CONFIGS, WEAPON_ORDER } from './player/weapons.js';
 import { PlayerController } from './player/controller.js';
 import { ZombieManager } from './entities/zombies.js';
+import { DefenseSystem, DEFENSE_CONFIGS, DEFENSE_ORDER } from './world/defenses.js';
 import { HUD } from './ui/hud.js';
 
 // ----------------------------------------------------------------------------
@@ -25,10 +26,12 @@ const DEFAULT_RANGE = 140;
 const SHOWCASE_ZOMBIES_GPU = 7;
 const SHOWCASE_ZOMBIES_FALLBACK = 4;
 const TITLE_FOV = 46;
-// South end of the 80 m boulevard, facing north (-Z) toward the gantry, cruiser, MRAP and viaduct.
-const SPAWN_POS = new THREE.Vector3(0, 1.7, 22.0);
+// South end of the 80 m boulevard, facing north (-Z) across the Power Core (0, 0, 14) toward the
+// gantry, cruiser, MRAP and viaduct.
+const SPAWN_POS = new THREE.Vector3(0, 1.7, 24.5);
 const MEDKIT_HEAL = 35;
-const START_CREDITS = 650;
+const START_CREDITS = 950;
+const PREP_SECONDS = 15;
 const WAVE_CLEAR_BASE = 350;
 const WAVE_CLEAR_PER_WAVE = 100;
 const ARMORY_POS = new THREE.Vector3(14.5, 0, 2.5); // fallback when env.armoryPos is absent
@@ -137,6 +140,7 @@ async function boot() {
   weapons.manageFov = false;
   const controller = new PlayerController(camera, renderer.domElement, scene, textures, sound);
   const zombies = new ZombieManager(scene, textures, sound, vfx, assets);
+  const defenses = new DefenseSystem(scene, assets, sound, vfx, env);
 
   const baseSensitivity = Number(controller.sensitivity) || 1;
   controller.setSensitivity(baseSensitivity * settings.sensitivity);
@@ -159,6 +163,7 @@ async function boot() {
     }),
     SUPPLIES,
   );
+  hud.setDefenseCatalog(DEFENSE_ORDER.map((id) => DEFENSE_CONFIGS[id]));
 
   // ---- shared state -------------------------------------------------------
   /** @type {'title'|'playing'|'paused'|'armory'|'gameover'} */
@@ -177,6 +182,7 @@ async function boot() {
   let lastPauseToggle = 0;
   let lastWave = 0;
   let wasBetweenWaves = false;
+  let inZombieUpdate = false; // kills landing inside zombies.update() are burn / shock (defense) kills
   let debugCam = null; // { pos: Vector3, target: Vector3 }
   let gameOverTimer = null;
   let fxDamage = 0;
@@ -226,10 +232,26 @@ async function boot() {
     return null;
   }
 
+  /** Kill-feed name for a zombie (or an onKill info object): the Alpha reads as itself, not as a brute. */
+  function killLabel(zb) {
+    if (zb?.isBoss) return String(zb.bossName || 'ALPHA JUGGERNAUT').toUpperCase();
+    return String(zb?.archetype || zb?.type || 'INFECTED').toUpperCase();
+  }
+
   function announceKill(result, kind) {
-    const type = result?.zombie?.type ? String(result.zombie.type).toUpperCase() : 'INFECTED';
+    const type = killLabel(result?.zombie);
     if (kind === 'headshot') hud.addKillFeed(`HEADSHOT // ${type}`, result.score, 'headshot');
     else hud.addKillFeed(`${type} DOWN`, result?.score || 0, kind || '');
+  }
+
+  /**
+   * DefenseSystem.update() callback. Kill-feed only: the credits for this kill were already banked
+   * by zombies.onKill (damageZombie -> _kill always fires it), so nothing is added here.
+   */
+  function handleTurretKill(res, def) {
+    if (state !== 'playing') return;
+    const short = def?.config?.short || def?.short || 'TURRET';
+    hud.addKillFeed(`${short} // ${killLabel(res?.zombie)} DOWN`, res?.score || 0, 'turret');
   }
 
   /** Resolve a tryFire() result against zombies AND world geometry. */
@@ -374,6 +396,11 @@ async function boot() {
     return credits;
   }
 
+  /** DefenseSystem.getState() does not carry the core position; the HUD radar wants it. */
+  function defenseSnapshot() {
+    return { ...defenses.getState(), corePos: defenses.corePos };
+  }
+
   function armorySnapshot() {
     return {
       credits,
@@ -383,6 +410,7 @@ async function boot() {
       maxHealth: controller.maxHealth || 100,
       armor: controller.armor || 0,
       maxArmor: controller.maxArmor || ARMOR_PACK,
+      defenses: defenseSnapshot(),
     };
   }
 
@@ -408,6 +436,14 @@ async function boot() {
 
   function toggleArmory() {
     return state === 'armory' ? closeArmory() : openArmory();
+  }
+
+  /** Open the armory (if it is not already) straight on the DEFENSES & CORE tab. */
+  function openDefensesTab() {
+    if (state !== 'armory' && !openArmory()) return false;
+    hud.setArmoryTab('defenses');
+    hud.updateArmory(armorySnapshot());
+    return true;
   }
 
   function buyResult(ok, message) {
@@ -462,6 +498,135 @@ async function boot() {
   }
 
   // --------------------------------------------------------------------------
+  // Tower Defense actions (valid while playing or with the armory open)
+  // --------------------------------------------------------------------------
+
+  const canCommandDefenses = () => (state === 'playing' || state === 'armory') && !controller.isDead;
+
+  /**
+   * Apply a DefenseSystem result. `delta` is the credit change on success (negative = cost,
+   * positive = refund); a failed result never touches credits. The DefenseSystem plays its own
+   * success cues, so only the denied cue is played here.
+   */
+  function settleDefense(res, delta = 0) {
+    const ok = !!res?.ok;
+    let message = res?.message || (ok ? 'DONE' : 'ACTION UNAVAILABLE');
+    if (ok) {
+      if (delta > 0) {
+        addCredits(delta, true);
+      } else if (delta < 0) {
+        credits = Math.max(0, credits + delta);
+        message += `  ·  -$${-delta}`;
+      }
+      pausedRendered = false; // re-render the frozen frame behind the armory
+    } else {
+      (sound.playBuyDenied || sound.playEmptyClick)?.call(sound);
+    }
+    hud.setCredits(credits);
+    hud.showToast(message, ok ? '' : 'warn');
+    hud.setArmoryMessage(message, ok ? 'ok' : 'denied');
+    if (state === 'armory') hud.updateArmory(armorySnapshot());
+    return ok;
+  }
+
+  function placeDefense(padIndex, type = defenses.selectedType) {
+    if (!canCommandDefenses()) return false;
+    const res = defenses.placeDefense(padIndex, type, credits);
+    return settleDefense(res, -(res?.cost || 0));
+  }
+
+  function upgradeDefense(padIndex) {
+    if (!canCommandDefenses()) return false;
+    const res = defenses.upgradeDefense(padIndex, credits);
+    return settleDefense(res, -(res?.cost || 0));
+  }
+
+  function repairDefense(padIndex) {
+    if (!canCommandDefenses()) return false;
+    const res = defenses.repairDefense(padIndex, credits);
+    return settleDefense(res, -(res?.cost || 0));
+  }
+
+  function sellDefense(padIndex) {
+    if (!canCommandDefenses()) return false;
+    const res = defenses.sellDefense(padIndex);
+    return settleDefense(res, res?.refund || 0);
+  }
+
+  function repairCore() {
+    if (!canCommandDefenses()) return false;
+    const res = defenses.repairCore(credits);
+    return settleDefense(res, -(res?.cost || 0));
+  }
+
+  function upgradeCoreShield() {
+    if (!canCommandDefenses()) return false;
+    const res = defenses.upgradeCoreShield(credits);
+    return settleDefense(res, -(res?.cost || 0));
+  }
+
+  /** HUD armory commands: 'select' (type id) | 'place' | 'upgrade' | 'repair' | 'sell' (pad index) | 'repairCore' | 'upgradeCore'. */
+  function handleDefenseAction(action, arg) {
+    if (!canCommandDefenses()) return false;
+    switch (action) {
+      case 'select': {
+        const cfg = defenses.selectBlueprint(arg);
+        if (!cfg) return false;
+        sound.playFlashlightClick?.();
+        hud.setArmoryMessage(`BLUEPRINT // ${cfg.name} ($${cfg.price})`, 'ok');
+        if (state === 'armory') hud.updateArmory(armorySnapshot());
+        return true;
+      }
+      case 'place': return placeDefense(arg, defenses.selectedType);
+      case 'upgrade': return upgradeDefense(arg);
+      case 'repair': return repairDefense(arg);
+      case 'sell': return sellDefense(arg);
+      case 'repairCore': return repairCore();
+      case 'upgradeCore': return upgradeCoreShield();
+      default: return false;
+    }
+  }
+
+  /** What the operator is looking at right now (read live, not last frame's cached hover). */
+  const liveHover = () => defenses.getLookedAtTarget(camera, controller.position, credits);
+
+  /** In-world tactical keys. Only called while state === 'playing' and for non-repeat presses. */
+  function handleTacticalKey(code) {
+    switch (code) {
+      case 'KeyX': {
+        const cfg = defenses.cycleBlueprint(1);
+        sound.playFlashlightClick?.();
+        hud.showToast(`BLUEPRINT // ${cfg.name} ($${cfg.price})`);
+        break;
+      }
+      case 'KeyE': {
+        const hov = liveHover();
+        if (hov?.kind === 'empty_pad') placeDefense(hov.padIndex, defenses.selectedType);
+        else if (hov?.kind === 'defense') upgradeDefense(hov.padIndex);
+        else if (nearArmory) openArmory();
+        break;
+      }
+      case 'KeyH': {
+        const hov = liveHover();
+        if (hov?.kind === 'defense' && hov.needsRepair) repairDefense(hov.padIndex);
+        else if (hov?.kind === 'core' && defenses.coreHp < defenses.coreMaxHp) repairCore();
+        break;
+      }
+      case 'KeyV': {
+        const hov = liveHover();
+        if (hov?.kind === 'defense') sellDefense(hov.padIndex);
+        break;
+      }
+      case 'Enter':
+      case 'NumpadEnter':
+        if (zombies.betweenWaves && zombies.skipPrepPhase()) hud.showToast('BREACH INITIATED', 'warn');
+        break;
+      default:
+        break;
+    }
+  }
+
+  // --------------------------------------------------------------------------
   // State transitions
   // --------------------------------------------------------------------------
 
@@ -490,6 +655,7 @@ async function boot() {
     restoreCameraChildren();
     debugCam = null;
     zombies.reset();
+    defenses.reset(); // before the spawn is collision-resolved: drops last run's turret colliders
     vfx.reset();
     weapons.reset();
 
@@ -509,12 +675,17 @@ async function boot() {
     armoryEquipId = null;
 
     hud.reset();
+    hud.setArmoryTab('weapons');
     hud.setCredits(credits);
     hud.showGameplay();
     state = 'playing';
     lastPauseToggle = performance.now();
     tryLock();
-    zombies.startWave(1);
+
+    // Build / prep countdown; the wave director starts wave 1 when it expires (or on ENTER).
+    env.setPrepMode?.(true, true);
+    zombies.startPrepPhase(PREP_SECONDS, 1);
+    hud.showBanner('PREPARE DEFENSES', '[E] BUILD · [X] SWITCH · [ENTER] START WAVE 01', '');
   }
 
   function goToTitle() {
@@ -522,6 +693,8 @@ async function boot() {
     state = 'title';
     controller.unlock();
     zombies.reset();
+    defenses.reset();
+    env.setPrepMode?.(false);
     vfx.reset();
     zombies.spawnAmbientShowcase(showcaseCount);
     hideCameraChildren();
@@ -570,12 +743,12 @@ async function boot() {
     };
   }
 
-  function gameOver() {
+  function gameOver(reason = 'OPERATOR KIA') {
     if (state === 'gameover') return;
     state = 'gameover';
     controller.unlock();
     fxDamage = 1;
-    const report = collectRunStats();
+    const report = { ...collectRunStats(), reason };
     clearTimeout(gameOverTimer);
     gameOverTimer = setTimeout(() => {
       if (state === 'gameover') hud.showGameOver(report);
@@ -614,11 +787,17 @@ async function boot() {
   controller.onWeaponCycle = (dir) => {
     if (state === 'playing') weapons.cycleWeapon(dir);
   };
+  // The ONLY place kill credits are awarded (gun, frag, turret, burn and shock kills all land here).
   zombies.onKill = (info) => {
     if (state !== 'playing') return;
     addCredits(info?.credits);
+    // Burn DoT / barricade shock kills resolve inside zombies.update(): no shot or turret callback
+    // announces them, so they get their kill-feed line here.
+    if (inZombieUpdate) hud.addKillFeed(`DEFENSE // ${killLabel(info)} DOWN`, info?.score || 0, 'turret');
+    if (info?.isBoss) hud.showBanner('ALPHA JUGGERNAUT DOWN', `+$${info.credits || 0} BOUNTY`, 'clear');
   };
   hud.onArmoryBuy = handleArmoryBuy;
+  hud.onDefenseAction = handleDefenseAction;
   hud.onArmoryClose = closeArmory;
   controller.onReload = () => {
     if (state === 'playing') weapons.startReload();
@@ -659,8 +838,8 @@ async function boot() {
     if (ev.code === 'Tab' && (state === 'playing' || state === 'armory')) {
       ev.preventDefault(); // keep focus off the browser chrome
       if (!ev.repeat) toggleArmory();
-    } else if (ev.code === 'KeyE' && !ev.repeat && state === 'playing' && nearArmory) {
-      openArmory();
+    } else if (state === 'playing' && !ev.repeat) {
+      handleTacticalKey(ev.code); // E build/upgrade/armory · X blueprint · H repair · V sell · ENTER start wave
     }
     if (ev.code === 'F9' && !ev.repeat) {
       frameFrozen = !frameFrozen;
@@ -718,7 +897,10 @@ async function boot() {
     }
   }
 
-  /** Slow orbit + dolly inside the Cycles-baked urban canyon, framing the overpass & wet street. */
+  /**
+   * Slow sweeping arc + dolly south of the Power Core (0, 0, 14): the glowing core sits in the
+   * boulevard foreground with the gantry, cruiser, MRAP, storefronts and viaduct leading away north.
+   */
   function updateTitle(dt) {
     if (camera.fov !== TITLE_FOV) {
       camera.fov = TITLE_FOV;
@@ -728,10 +910,12 @@ async function boot() {
 
     if (!applyDebugCamera()) {
       const t = elapsed;
-      const angle = t * 0.055 + 1.05;
-      const radius = 11.2 + Math.sin(t * 0.09) * 2.8;
-      const baseY = 2.4 + Math.sin(t * 0.063 + 1.2) * 0.9;
-      _titlePos.set(Math.cos(angle) * radius, baseY, Math.sin(angle) * radius + 1.5);
+      // Pendulum over the southern arc of a circle centred on (0, 11): PI/2 = due south of the core.
+      // Starts ~19deg to the south-east so the very first frame has the core just left of centre.
+      const angle = Math.PI / 2 + Math.sin(t * 0.05 - 0.72) * 0.5;
+      const radius = 10.5 + Math.sin(t * 0.09) * 1.2;
+      const baseY = 2.7 + Math.sin(t * 0.063 + 1.2) * 0.7;
+      _titlePos.set(Math.cos(angle) * radius, baseY, Math.sin(angle) * radius + 11);
 
       // Float over low obstacles (cars, barriers) instead of clipping through them.
       let lift = 0;
@@ -744,13 +928,14 @@ async function boot() {
       titleLift += (Math.max(0, lift) - titleLift) * Math.min(1, dt * 1.6);
       _titlePos.y += titleLift;
 
-      _titleTarget.set(Math.sin(t * 0.041) * 3.5, 1.9 + Math.sin(t * 0.05) * 0.3, -6.5 + Math.cos(t * 0.033) * 3.0);
+      _titleTarget.set(Math.sin(t * 0.041) * 2.0, 1.9 + Math.sin(t * 0.05) * 0.3, 2.0 + Math.cos(t * 0.033) * 2.0);
       camera.position.copy(_titlePos);
       camera.lookAt(_titleTarget);
       camera.rotateZ(Math.sin(t * 0.12) * 0.012); // faint handheld roll
     }
 
     zombies.update(dt, elapsed, _titleFocus, env, noop, noop);
+    defenses.updateVisualsOnly(dt, elapsed); // core turbine / beacon / pad rings keep animating
     handleLightning(env.update(dt, elapsed, camera.position, settings.quality));
     vfx.update(dt);
 
@@ -777,23 +962,41 @@ async function boot() {
       for (const ex of wResult.explosions) handleExplosion(ex);
     }
 
-    zombies.update(dt, elapsed, controller.position, env, hurtPlayer, handlePickup);
+    inZombieUpdate = true;
+    try {
+      zombies.update(dt, elapsed, controller.position, env, hurtPlayer, handlePickup, defenses);
+    } finally {
+      inZombieUpdate = false;
+    }
+    // Turrets fire here; kill credits arrive through zombies.onKill, the feed line through handleTurretKill.
+    defenses.update(dt, elapsed, zombies, camera, controller.position, credits, handleTurretKill);
+    if (defenses.coreHp <= 0) {
+      gameOver('POWER CORE BREACHED');
+      return;
+    }
     handleLightning(env.update(dt, elapsed, controller.position, settings.quality));
     vfx.update(dt);
 
     // Wave banners & horn cue
     const z = zombies.getState();
+    env.setPrepMode?.(!!z.betweenWaves);
     if (z.wave !== lastWave) {
       if (z.wave > 0) {
-        hud.showWaveBanner(z.wave);
-        sound.playWaveStart(z.wave);
+        if (z.wave % 5 === 0) {
+          hud.showBanner('BOSS WAVE ' + String(z.wave).padStart(2, '0'), 'ALPHA JUGGERNAUT INBOUND', '');
+          sound.playBossHorn?.();
+        } else {
+          hud.showWaveBanner(z.wave);
+          sound.playWaveStart(z.wave);
+        }
       }
       lastWave = z.wave;
     }
-    if (z.betweenWaves && !wasBetweenWaves && z.wave > 0) {
+    // The prep phase before wave 1 is also "between waves" (wave 0): it must not pay a clear bonus.
+    if (z.betweenWaves && !wasBetweenWaves && z.wave > 0 && !z.isPrepPhase) {
       const bonus = WAVE_CLEAR_BASE + z.wave * WAVE_CLEAR_PER_WAVE;
       addCredits(bonus);
-      hud.showBanner('SECTOR CLEAR', `+$${bonus} WAVE BONUS — [TAB] ARMORY`, 'clear');
+      hud.showBanner('SECTOR CLEAR', `+$${bonus} WAVE BONUS — [TAB] ARMORY · [ENTER] NEXT WAVE`, 'clear');
     }
     wasBetweenWaves = !!z.betweenWaves;
 
@@ -823,7 +1026,10 @@ async function boot() {
     hud.update(dt, {
       player: controller.getState(),
       weapon: weapons.getState(),
-      zombies: { ...z, nearestThreats: relThreats },
+      zombies: { ...z, nearestThreats: relThreats, radar: z.radarZombies },
+      radarZombies: z.radarZombies,
+      defenses: defenseSnapshot(),
+      playerPos: { x: controller.position.x, z: controller.position.z },
       heading: Math.atan2(_dir.x, -_dir.z),
       credits,
       armor: controller.armor || 0,
@@ -840,6 +1046,7 @@ async function boot() {
       isMoving: false, isSprinting: false, isAds: false, moveSpeed: 0, lookDeltaX: 0, lookDeltaY: 0, env,
     });
     zombies.update(dt, elapsed, controller.position, env, noop, noop);
+    defenses.updateVisualsOnly(dt, elapsed);
     handleLightning(env.update(dt, elapsed, controller.position, settings.quality));
     vfx.update(dt);
     fxDamage = Math.max(0.55, fxDamage - dt * 0.4);
@@ -926,6 +1133,29 @@ async function boot() {
     closeArmory,
     /** kind: 'weapon' | 'supply'; id: weapon id or 'ammo' | 'armor' | 'medkit' | 'throwables'. */
     buy: handleArmoryBuy,
+    defenses,
+    placeDefense(padIdx, type) {
+      return placeDefense(padIdx, type ?? defenses.selectedType);
+    },
+    upgradeDefense(padIdx) {
+      return upgradeDefense(padIdx);
+    },
+    repairDefense(padIdx) {
+      return repairDefense(padIdx);
+    },
+    sellDefense(padIdx) {
+      return sellDefense(padIdx);
+    },
+    repairCore,
+    upgradeCoreShield,
+    skipPrep() {
+      return zombies.skipPrepPhase();
+    },
+    openDefensesTab,
+    spawnBossWave() {
+      zombies.startWave(5);
+      return zombies.getState();
+    },
     addCredits(amount) {
       return addCredits(amount, false);
     },
@@ -955,6 +1185,7 @@ async function boot() {
         player: controller.getState(),
         weapon: weapons.getState(),
         zombies: zombies.getState(),
+        defenses: defenseSnapshot(),
         camera: { position: camera.position.toArray(), fov: camera.fov },
         colliders: env.colliders?.length ?? 0,
         shootableMeshes: env.shootableMeshes?.length ?? 0,

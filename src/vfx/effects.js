@@ -19,6 +19,9 @@ const _scl = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _n = new THREE.Vector3();
 const _white = new THREE.Color(1, 1, 1);
+const _col = new THREE.Color();
+const _perpA = new THREE.Vector3();
+const _perpB = new THREE.Vector3();
 
 const rnd = (a, b) => a + Math.random() * (b - a);
 
@@ -304,6 +307,14 @@ const TRACER_STRIDE = 8; // sx sy sz dx dy dz dist t
 const TRACER_SPEED = 240;
 const TRACER_LEN = 8;
 
+const MAX_ARCS = 16;
+const ARC_VERTS = 7;
+const ARC_DUR = 0.16;
+const ARC_REJITTER = 0.035;
+
+// default shockwave tint (frag blast): warm HDR amber
+const RING_R = 2.6, RING_G = 1.7, RING_B = 0.9;
+
 export class VFXManager {
   constructor(scene, textures) {
     this.scene = scene;
@@ -340,8 +351,9 @@ export class VFXManager {
     });
 
     // ---- sprite pools ----
-    this.smoke = new SpritePool(scene, puff, 44, THREE.NormalBlending, 2);
-    this.glow = new SpritePool(scene, puff, 28, THREE.AdditiveBlending, 4);
+    // (sized so several flame turrets can run alongside a frag blast without stealing sprites)
+    this.smoke = new SpritePool(scene, puff, 56, THREE.NormalBlending, 2);
+    this.glow = new SpritePool(scene, puff, 72, THREE.AdditiveBlending, 4);
 
     // ---- tracers ----
     this.tracerData = new Float32Array(MAX_TRACERS * TRACER_STRIDE);
@@ -392,9 +404,9 @@ export class VFXManager {
     const ringGeo = new THREE.RingGeometry(0.8, 1, 56);
     ringGeo.rotateX(-Math.PI / 2);
     this.rings = [];
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 8; i++) {
       const mat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(2.6, 1.7, 0.9),
+        color: new THREE.Color(RING_R, RING_G, RING_B),
         transparent: true, opacity: 0, blending: THREE.AdditiveBlending,
         depthWrite: false, side: THREE.DoubleSide,
       });
@@ -403,7 +415,7 @@ export class VFXManager {
       mesh.renderOrder = 3;
       mesh.raycast = () => {};
       scene.add(mesh);
-      this.rings.push({ mesh, mat, active: false, t: 0, dur: 0.5, radius: 9 });
+      this.rings.push({ mesh, mat, active: false, t: 0, dur: 0.5, radius: 9, op: 0.85 });
     }
     this.ringCursor = 0;
 
@@ -437,6 +449,38 @@ export class VFXManager {
     this.acidLight.position.set(0, -50, 0);
     scene.add(this.acidLight);
     this.acidFlash = { t: 1, dur: 1.4, peak: 0 };
+
+    this.teslaLight = new THREE.PointLight(0x55eeff, 0, 16, 2);
+    this.teslaLight.castShadow = false;
+    this.teslaLight.position.set(0, -50, 0);
+    scene.add(this.teslaLight);
+    this.teslaFlash = { t: 1, dur: 0.14, peak: 0 };
+
+    // ---- lightning arcs: jagged 7-vertex additive line bolts ----
+    this.arcs = new Array(MAX_ARCS);
+    this.arcCursor = 0;
+    this.arcsLive = 0;
+    for (let i = 0; i < MAX_ARCS; i++) {
+      const arr = new Float32Array(ARC_VERTS * 3);
+      const attr = new THREE.BufferAttribute(arr, 3);
+      attr.setUsage(THREE.DynamicDrawUsage);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', attr);
+      const mat = new THREE.LineBasicMaterial({
+        color: 0x66f0ff, transparent: true, opacity: 1,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      });
+      const line = new THREE.Line(geo, mat);
+      line.frustumCulled = false;
+      line.visible = false;
+      line.renderOrder = 4;
+      line.raycast = () => {};
+      scene.add(line);
+      this.arcs[i] = {
+        line, mat, arr, attr, active: false, t: 0, dur: ARC_DUR, rejit: 0,
+        fx: 0, fy: 0, fz: 0, tx: 0, ty: 0, tz: 0,
+      };
+    }
   }
 
   // -------------------------------------------------------------------------------------------
@@ -558,13 +602,8 @@ export class VFXManager {
     this.blastLight.position.set(x, y + 1.1, z);
     this.blast.t = 0; this.blast.dur = 0.42; this.blast.peak = 1400;
 
-    // shockwave ring
-    const ring = this.rings[this.ringCursor];
-    this.ringCursor = (this.ringCursor + 1) % this.rings.length;
-    ring.active = true; ring.t = 0; ring.dur = 0.48; ring.radius = 9.5;
-    ring.mesh.position.set(x, GROUND_Y + 0.06, z);
-    ring.mesh.scale.setScalar(0.4);
-    ring.mesh.visible = true;
+    // shockwave ring (explicitly re-tinted warm: the pool is shared with build / core pulses)
+    this._ring(x, GROUND_Y + 0.06, z, 9.5, 0.48, RING_R, RING_G, RING_B);
 
     // scorch flash on the ground
     this._groundGlow(x, z, 3, 10, 0.55, 3.2, 1.5, 0.45, 0.9, 0);
@@ -644,8 +683,240 @@ export class VFXManager {
   }
 
   // -------------------------------------------------------------------------------------------
+  // Tower defense
+  // -------------------------------------------------------------------------------------------
+
+  /** Tesla bolt: jagged flickering arc, sparks at the target, brief cyan light. */
+  spawnLightningArc(from, to, colorHex = 0x55eeff) {
+    if (!from || !to) return;
+
+    const arcs = this.arcs;
+    let b = null;
+    for (let k = 0; k < MAX_ARCS; k++) {
+      const cand = arcs[this.arcCursor];
+      this.arcCursor = (this.arcCursor + 1) % MAX_ARCS;
+      if (!cand.active) { b = cand; break; }
+    }
+    if (!b) {
+      b = arcs[this.arcCursor];
+      this.arcCursor = (this.arcCursor + 1) % MAX_ARCS;
+    } else {
+      this.arcsLive++;
+    }
+
+    b.active = true;
+    b.t = 0; b.dur = ARC_DUR; b.rejit = ARC_REJITTER;
+    b.fx = from.x; b.fy = from.y; b.fz = from.z;
+    b.tx = to.x; b.ty = to.y; b.tz = to.z;
+    b.mat.color.set(colorHex).multiplyScalar(2.6);
+    b.mat.opacity = 1;
+    this._jitterArc(b);
+    b.line.visible = true;
+
+    // sparks thrown off the strike point
+    _col.set(colorHex);
+    for (let i = 0; i < 3; i++) {
+      randomHemisphere(_n, 0, 1, 0);
+      const sp = rnd(2, 6);
+      this.sparks.spawn(
+        to.x, to.y, to.z,
+        _n.x * sp, _n.y * sp + 1, _n.z * sp,
+        rnd(0.18, 0.45), rnd(0.01, 0.022),
+        0.6 + _col.r * 4, 0.6 + _col.g * 4, 0.6 + _col.b * 4,
+      );
+    }
+
+    // strike flash
+    this.glow.spawn(to.x, to.y, to.z, 0, 0, 0, 0.1, 0.3, 0.9, _col.r * 3, _col.g * 3, _col.b * 3, 0.9, 0, 0);
+
+    // light sits most of the way toward the target so it reads on the victim
+    this.teslaLight.color.set(colorHex);
+    this.teslaLight.position.set(
+      from.x + (to.x - from.x) * 0.75,
+      from.y + (to.y - from.y) * 0.75 + 0.2,
+      from.z + (to.z - from.z) * 0.75,
+    );
+    this.teslaFlash.t = 0; this.teslaFlash.dur = 0.14; this.teslaFlash.peak = 32;
+  }
+
+  /** Flamethrower burst: a widening, rising cone of fire along `dir`, with smoke and embers. */
+  spawnFlameJet(origin, dir, range = 10) {
+    if (!origin || !dir) return;
+    const l = Math.hypot(dir.x, dir.y, dir.z);
+    if (l < 0.0001) return;
+    const dx = dir.x / l, dy = dir.y / l, dz = dir.z / l;
+    const R = range > 0 ? range : 10;
+
+    // fire: starts tight and white-hot at the nozzle, billows out to deep orange at the tip
+    for (let i = 0; i < 7; i++) {
+      const f = (i + Math.random()) / 7;
+      const start = R * f * 0.45;
+      const sp = R * rnd(1.2, 1.9) * (1 - f * 0.4);
+      const cone = (0.25 + f * 1.1) * R * 0.09;
+      this.glow.spawn(
+        origin.x + dx * start, origin.y + dy * start, origin.z + dz * start,
+        dx * sp + rnd(-cone, cone), dy * sp + rnd(-cone, cone) * 0.6, dz * sp + rnd(-cone, cone),
+        rnd(0.3, 0.5),
+        0.22 + f * R * 0.05, 0.6 + f * R * 0.17,
+        3.6, 2.1 - f * 1.1, 0.55 - f * 0.4,
+        0.85, 2.2, 1.2 + f * 1.8,
+      );
+    }
+
+    // dark smoke peeling off the far half of the jet
+    for (let i = 0; i < 2; i++) {
+      const d = R * rnd(0.55, 0.9);
+      const shade = rnd(0.05, 0.11);
+      this.smoke.spawn(
+        origin.x + dx * d + rnd(-0.3, 0.3), origin.y + dy * d + rnd(0.1, 0.5), origin.z + dz * d + rnd(-0.3, 0.3),
+        dx * rnd(0.5, 1.5), rnd(0.4, 1), dz * rnd(0.5, 1.5),
+        rnd(1.1, 1.8), rnd(0.5, 0.8), rnd(1.6, 2.5),
+        shade, shade * 0.95, shade * 0.9, rnd(0.3, 0.45), 1.4, rnd(0.9, 1.6),
+      );
+    }
+
+    // embers
+    for (let i = 0; i < 4; i++) {
+      const sp = R * rnd(0.8, 1.6);
+      const heat = Math.random();
+      this.sparks.spawn(
+        origin.x + dx * 0.3, origin.y + dy * 0.3, origin.z + dz * 0.3,
+        dx * sp + rnd(-1.2, 1.2), dy * sp + rnd(1, 3.5), dz * sp + rnd(-1.2, 1.2),
+        rnd(0.4, 0.9), rnd(0.01, 0.022),
+        4.4, 1.4 + heat * 1.2, 0.2 + heat * 0.3,
+      );
+    }
+  }
+
+  /** Turret placed / upgraded: tinted ground ring, rising sparks, soft ground flash. */
+  spawnBuildBurst(pos, colorHex = 0x3cff9a) {
+    if (!pos) return;
+    const x = pos.x, z = pos.z;
+    const y = Math.max(pos.y, GROUND_Y);
+    _col.set(colorHex);
+    const r = _col.r, g = _col.g, b = _col.b;
+
+    this._ring(x, y + 0.06, z, 3.4, 0.5, r * 2.4, g * 2.4, b * 2.4, 0.8);
+    this._groundGlow(x, z, 0.8, 3.4, 0.45, r * 1.6, g * 1.6, b * 1.6, 0.45, 0);
+
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 + rnd(-0.2, 0.2);
+      const rad = rnd(0.35, 0.8);
+      const ca = Math.cos(a), sa = Math.sin(a);
+      this.sparks.spawn(
+        x + ca * rad, y + rnd(0.05, 0.3), z + sa * rad,
+        ca * rnd(0.2, 1.1), rnd(4, 8), sa * rnd(0.2, 1.1),
+        rnd(0.5, 1), rnd(0.012, 0.026),
+        0.5 + r * 4, 0.5 + g * 4, 0.5 + b * 4,
+      );
+    }
+  }
+
+  /** Core shield pulse: double ground shockwave + radial sparks. Crimson when taking damage. */
+  spawnCorePulse(pos, isDamage = false) {
+    if (!pos) return;
+    const x = pos.x, z = pos.z;
+    const y = Math.max(pos.y, GROUND_Y);
+    const cy = pos.y + 1.4;
+    _col.set(isDamage ? 0xff3528 : 0x38d8ff);
+    const r = _col.r, g = _col.g, b = _col.b;
+
+    // two staggered rings read as a pulse rather than a single blast
+    const radius = isDamage ? 5.5 : 7;
+    this._ring(x, y + 0.06, z, radius, 0.6, r * 2.6, g * 2.6, b * 2.6, 0.85);
+    this._ring(x, y + 0.07, z, radius * 0.72, 0.6, r * 2.6, g * 2.6, b * 2.6, 0.6, 0.14);
+    this._groundGlow(x, z, 1.2, radius * 1.2, 0.6, r * 1.8, g * 1.8, b * 1.8, 0.55, 0);
+
+    // core flash
+    this.glow.spawn(x, cy, z, 0, 0, 0, 0.28, 0.8, isDamage ? 3.4 : 2.6, r * 3, g * 3, b * 3, 0.8, 0, 0);
+
+    // radial spark burst around the core
+    const count = isDamage ? 26 : 16;
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + rnd(-0.15, 0.15);
+      const sp = isDamage ? rnd(4, 10) : rnd(3, 6.5);
+      const ca = Math.cos(a), sa = Math.sin(a);
+      this.sparks.spawn(
+        x + ca * 0.5, cy + rnd(-0.3, 0.3), z + sa * 0.5,
+        ca * sp, rnd(0.5, isDamage ? 4.5 : 3), sa * sp,
+        rnd(0.4, 0.95), rnd(0.012, 0.028),
+        0.5 + r * 4, 0.5 + g * 4, 0.5 + b * 4,
+      );
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------
   // Internals
   // -------------------------------------------------------------------------------------------
+
+  /**
+   * Arms the next pooled shockwave ring. Colour is always written, so a ring last used for a
+   * tinted build / core pulse never leaks its tint into the next explosion.
+   */
+  _ring(x, y, z, radius, dur, r, g, b, opacity = 0.85, delay = 0) {
+    const ring = this.rings[this.ringCursor];
+    this.ringCursor = (this.ringCursor + 1) % this.rings.length;
+    ring.active = true; ring.t = -delay; ring.dur = dur; ring.radius = radius; ring.op = opacity;
+    ring.mat.color.setRGB(r, g, b);
+    ring.mat.opacity = delay > 0 ? 0 : opacity;
+    ring.mesh.position.set(x, y, z);
+    ring.mesh.scale.setScalar(0.4);
+    ring.mesh.visible = !(delay > 0);
+  }
+
+  /** Rewrites a bolt's 7 vertices: straight from->to with perpendicular jitter on the interior. */
+  _jitterArc(b) {
+    const arr = b.arr;
+    const dx = b.tx - b.fx, dy = b.ty - b.fy, dz = b.tz - b.fz;
+    const len = Math.hypot(dx, dy, dz);
+    if (len > 0.0001) _dir.set(dx / len, dy / len, dz / len);
+    else _dir.set(0, 1, 0);
+    _perpA.crossVectors(_dir, UP);
+    if (_perpA.lengthSq() < 0.0001) _perpA.set(1, 0, 0);
+    else _perpA.normalize();
+    _perpB.crossVectors(_dir, _perpA);
+
+    const ampl = Math.min(0.85, 0.1 + len * 0.07);
+    const last = ARC_VERTS - 1;
+    for (let i = 0; i < ARC_VERTS; i++) {
+      const t = i / last;
+      let x = b.fx + dx * t, y = b.fy + dy * t, z = b.fz + dz * t;
+      if (i > 0 && i < last) {
+        const env = ampl * (0.45 + 0.55 * Math.sin(t * Math.PI));
+        const ja = rnd(-1, 1) * env, jb = rnd(-1, 1) * env;
+        x += _perpA.x * ja + _perpB.x * jb;
+        y += _perpA.y * ja + _perpB.y * jb;
+        z += _perpA.z * ja + _perpB.z * jb;
+      }
+      const o = i * 3;
+      arr[o] = x; arr[o + 1] = y; arr[o + 2] = z;
+    }
+    b.attr.needsUpdate = true;
+  }
+
+  _updateArcs(dt) {
+    if (this.arcsLive === 0) return;
+    const arcs = this.arcs;
+    for (let i = 0; i < MAX_ARCS; i++) {
+      const b = arcs[i];
+      if (!b.active) continue;
+      b.t += dt;
+      const t = b.t / b.dur;
+      if (t >= 1) {
+        b.active = false;
+        b.line.visible = false;
+        this.arcsLive--;
+        continue;
+      }
+      // the bolt re-forks a few times over its life, with an unstable brightness
+      b.rejit -= dt;
+      if (b.rejit <= 0) {
+        b.rejit = ARC_REJITTER;
+        this._jitterArc(b);
+      }
+      b.mat.opacity = (1 - t * t) * (0.55 + 0.45 * Math.random());
+    }
+  }
 
   _addDecal(x, z, size) {
     const i = this.decalCursor;
@@ -788,16 +1059,20 @@ export class VFXManager {
       const r = this.rings[i];
       if (!r.active) continue;
       r.t += dt;
+      if (r.t < 0) continue; // delayed second pulse, still hidden
       const t = r.t / r.dur;
       if (t >= 1) {
         r.active = false;
         r.mesh.visible = false;
         continue;
       }
+      r.mesh.visible = true;
       const e = 1 - (1 - t) * (1 - t) * (1 - t);
       r.mesh.scale.setScalar(0.4 + (r.radius - 0.4) * e);
-      r.mat.opacity = (1 - t) * (1 - t) * 0.85;
+      r.mat.opacity = (1 - t) * (1 - t) * r.op;
     }
+
+    this._updateArcs(dt);
 
     for (let i = 0; i < this.groundGlows.length; i++) {
       const g = this.groundGlows[i];
@@ -818,6 +1093,7 @@ export class VFXManager {
 
     this._updateLight(this.blastLight, this.blast, dt);
     this._updateLight(this.acidLight, this.acidFlash, dt);
+    this._updateLight(this.teslaLight, this.teslaFlash, dt);
   }
 
   reset() {
@@ -854,5 +1130,14 @@ export class VFXManager {
     this.acidFlash.t = this.acidFlash.dur;
     this.blastLight.intensity = 0;
     this.acidLight.intensity = 0;
+
+    for (let i = 0; i < MAX_ARCS; i++) {
+      this.arcs[i].active = false;
+      this.arcs[i].line.visible = false;
+    }
+    this.arcCursor = 0;
+    this.arcsLive = 0;
+    this.teslaFlash.t = this.teslaFlash.dur;
+    this.teslaLight.intensity = 0;
   }
 }

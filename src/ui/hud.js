@@ -22,8 +22,58 @@ const CATEGORY_LABELS = {
   sniper: 'MARKSMAN',
 };
 
+// ---- v7 tower defense ----
+const RADAR_SIZE = 108; // CSS px
+const RADAR_RANGE = 38; // world metres mapped to the radar radius
+const RADAR_INTERVAL = 0.05; // ~20Hz redraw
+const TAU = Math.PI * 2;
+const DEFAULT_CORE_POS = { x: 0, z: 14 };
+const DEFAULT_BOSS_NAME = 'ALPHA JUGGERNAUT';
+const PAD_ACTIONS = new Set(['place', 'upgrade', 'repair', 'sell']);
+const TD_KEY_HINTS = [['E', 'Build/Up'], ['X', 'Turret'], ['H', 'Repair'], ['V', 'Sell'], ['ENTER', 'Start']];
+const COL_CORE = '#38d8ff';
+const COL_TURRET = '#4cff88';
+const COL_ALERT = '#d9433c';
+const COL_BONE = '#ece9de';
+const COL_AMBER = '#d6a13c';
+
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+const _cssColors = new Map();
+/** 0xRRGGBB number (or CSS string) -> CSS colour string, cached. */
+function cssColor(c, fallback = COL_TURRET) {
+  if (typeof c === 'string') return c;
+  if (!Number.isFinite(c)) return fallback;
+  let s = _cssColors.get(c);
+  if (!s) {
+    s = `#${(c & 0xffffff).toString(16).padStart(6, '0')}`;
+    _cssColors.set(c, s);
+  }
+  return s;
+}
+
+/** Integer percent; anything still alive never reads 0%. */
+function pct(hp, max) {
+  if (!(max > 0) || !(hp > 0)) return 0;
+  return Math.max(1, Math.round(clamp(hp / max, 0, 1) * 100));
+}
+
+function bossRatio(b) {
+  if (Number.isFinite(b.hpRatio)) return clamp(b.hpRatio, 0, 1);
+  const hp = b.hp ?? b.health;
+  const max = b.maxHp ?? b.maxHealth;
+  return max > 0 ? clamp(hp / max, 0, 1) : 1;
+}
+
+function diamondPath(ctx, x, y, r) {
+  ctx.beginPath();
+  ctx.moveTo(x, y - r);
+  ctx.lineTo(x + r, y);
+  ctx.lineTo(x, y + r);
+  ctx.lineTo(x - r, y);
+  ctx.closePath();
+}
 const pad = (n, len = 2) => String(Math.max(0, Math.floor(n))).padStart(len, '0');
 const money = (n) => `$${Math.max(0, Math.round(Number(n) || 0)).toLocaleString('en-US')}`;
 
@@ -59,6 +109,30 @@ function setClass(el, name, on) {
   }
 }
 
+function setDisabled(el, on) {
+  on = !!on;
+  if (el.__d !== on) {
+    el.__d = on;
+    el.disabled = on;
+  }
+}
+
+function setScaleX(el, ratio) {
+  const q = Math.round(clamp(ratio, 0, 1) * 500);
+  if (el.__sx !== q) {
+    el.__sx = q;
+    el.style.transform = `scaleX(${(q / 500).toFixed(3)})`;
+  }
+}
+
+/** Cached CSS custom property write (used for per-defense accent colours). */
+function setAccent(el, color) {
+  if (el.__acc !== color) {
+    el.__acc = color;
+    el.style.setProperty('--c', color);
+  }
+}
+
 /** Restart a CSS animation driven by a class. */
 function retrigger(el, cls = 'show') {
   el.classList.remove(cls);
@@ -78,8 +152,11 @@ export class HUD {
     this.onMute = null; // (muted: boolean)
     this.onArmoryBuy = null; // (kind: 'weapon'|'supply', id: string)
     this.onArmoryClose = null;
+    // (action, arg): 'select' (type id) | 'place' | 'upgrade' | 'repair' | 'sell' (pad index) | 'repairCore' | 'upgradeCore'
+    this.onDefenseAction = null;
 
     this.armoryOpen = false;
+    this.armoryTab = 'weapons';
     this.quality = 'high';
     this.muted = false;
     this.ready = false;
@@ -143,7 +220,9 @@ export class HUD {
       aarHeadshots: $('aar-headshots'),
       aarAccuracy: $('aar-accuracy'),
       aarScore: $('aar-score'),
+      aarKicker: document.querySelector('#screen-gameover .panel-kicker'),
     };
+    this._aarKickerDefault = this.el.aarKicker?.textContent || 'OPERATOR KIA // SIGNAL LOST';
     this.qualityButtons = Array.from(document.querySelectorAll('[data-quality]'));
 
     this._gap = -1;
@@ -158,9 +237,19 @@ export class HUD {
     this._popAt = 0;
     this._weaponCards = new Map(); // id -> { root, btn, item }
     this._supplyCards = new Map(); // id -> { root, btn, item }
+    this._defenseCards = new Map(); // id -> { root, btn, item }
+    this._padCards = []; // [{ root, status, deploy, up, rep, sell }]
+    this._armoryCredits = 0;
+    this._interactSig = '';
+    this._radarT = RADAR_INTERVAL; // draw on the first frame
+    this._radarClock = 0;
+    this._radarCtx = null;
+    this._radarDpr = 1;
 
     this._buildGameplayExtras();
+    this._buildTacticalHud();
     this._buildArmory();
+    this.setArmoryTab('weapons');
     this._buildCompass();
     this._bindEvents();
     this.setQuality(this.quality);
@@ -199,12 +288,13 @@ export class HUD {
       }
     }
 
-    // Centre-bottom: interact badge, shown only next to the armory station.
-    e.interact = h('div', '', [h('kbd', '', 'E'), h('span', '', 'QUARANTINE ARMORY'), h('em', '', '· [TAB] ANYTIME')]);
+    // Centre-bottom: contextual interact badge (build pad / defense / core / armory station).
+    // Its children are rebuilt by _updateInteract only when the prompt actually changes.
+    e.interact = h('div');
     e.interact.id = 'interact-badge';
     e.hud?.appendChild(e.interact);
 
-    // The pause panel's key legend predates the 6-slot arsenal and the armory.
+    // The pause panel's key legend predates the 6-slot arsenal, the armory and tower defense.
     for (const kbd of document.querySelectorAll('.controls-grid kbd')) {
       if (kbd.textContent.trim() !== '1 2 3') continue;
       kbd.textContent = '1-6';
@@ -212,6 +302,70 @@ export class HUD {
       kbd.closest('.controls-grid')?.appendChild(hint);
       break;
     }
+    const legend = document.querySelector('.controls-grid');
+    if (legend) {
+      for (const [key, label] of TD_KEY_HINTS) {
+        legend.appendChild(h('span', 'td-hint', [h('kbd', '', key), document.createTextNode(label)]));
+      }
+    }
+  }
+
+  /** v7 tower-defense overlays: core integrity, prep pill, boss bar, blueprint chip, radar. */
+  _buildTacticalHud() {
+    const e = this.el;
+
+    // Top-centre stack. Everything below the core bar is display:none until needed.
+    e.corePct = h('b', 'core-pct', '100%');
+    e.coreFill = h('i');
+    e.corePanel = h('div', 'hidden', [
+      h('div', 'td-head', [h('span', '', 'CORE INTEGRITY'), e.corePct]),
+      h('div', 'td-bar', [e.coreFill]),
+    ]);
+    e.corePanel.id = 'core-panel';
+
+    e.coreAlert = h('div', '', 'CORE UNDER ATTACK');
+    e.coreAlert.id = 'core-alert';
+
+    e.prepTimer = h('b', '', '--');
+    e.prepPill = h('div', '', [
+      h('span', 'prep-tag', 'PREP PHASE'),
+      h('i', '', '·'),
+      e.prepTimer,
+      h('span', 'prep-keys', '· [E] BUILD · [X] SWITCH · [ENTER] START'),
+    ]);
+    e.prepPill.id = 'prep-pill';
+
+    e.bossName = h('span', '', DEFAULT_BOSS_NAME);
+    e.bossPct = h('b', '', '100%');
+    e.bossFill = h('i');
+    e.bossPanel = h('div', '', [h('div', 'td-head', [e.bossName, e.bossPct]), h('div', 'td-bar', [e.bossFill])]);
+    e.bossPanel.id = 'boss-panel';
+
+    e.tdTop = h('div', '', [e.corePanel, e.coreAlert, e.prepPill, e.bossPanel]);
+    e.tdTop.id = 'td-top';
+    e.hud?.appendChild(e.tdTop);
+
+    // Bottom-right: active blueprint chip, floating just above the weapon strip.
+    e.bpDot = h('i', 'bp-dot');
+    e.bpName = h('span', 'bp-name', 'SENTRY');
+    e.bpPrice = h('span', 'bp-price', '$0');
+    e.blueprint = h('div', '', [e.bpDot, h('span', 'bp-key', '[X]'), e.bpName, h('span', 'bp-sep', '·'), e.bpPrice]);
+    e.blueprint.id = 'blueprint-chip';
+    $('weapon-panel')?.appendChild(e.blueprint);
+
+    // Top-right: tactical radar canvas.
+    const canvas = document.createElement('canvas');
+    canvas.id = 'radar';
+    this._radarDpr = clamp(Math.round(window.devicePixelRatio || 1), 1, 2);
+    canvas.width = RADAR_SIZE * this._radarDpr;
+    canvas.height = RADAR_SIZE * this._radarDpr;
+    e.radar = canvas;
+    try {
+      this._radarCtx = canvas.getContext('2d');
+    } catch {
+      this._radarCtx = null;
+    }
+    e.hud?.appendChild(canvas);
   }
 
   _buildArmory() {
@@ -224,20 +378,66 @@ export class HUD {
     e.armoryMsg = h('div', 'armory-msg');
 
     const header = h('header', 'armory-head', [
-      h('div', 'armory-title', [h('span', 'armory-kicker', 'SECTOR 07 //'), h('h2', '', 'TACTICAL ARMORY')]),
+      h('div', 'armory-title', [h('span', 'armory-kicker', 'SECTOR 07 //'), h('h2', '', 'TACTICAL COMMAND')]),
       h('div', 'armory-head-right', [
         h('div', 'armory-wallet', [h('span', 'armory-wallet-label', 'SUPPLY CREDITS'), e.armoryCredits]),
         e.armoryResume,
       ]),
     ]);
-    const frame = h('div', 'armory-frame', [
-      header,
-      h('div', 'armory-section', 'WEAPONS'),
-      e.armoryGrid,
-      h('div', 'armory-section', 'TACTICAL SUPPLIES'),
-      e.armorySupplies,
-      e.armoryMsg,
+
+    // ---- tabs ----
+    e.armoryTabs = {};
+    const tabBtn = (id, label) => {
+      const btn = h('button', 'armory-tab', label);
+      btn.type = 'button';
+      btn.dataset.tab = id;
+      btn.setAttribute('role', 'tab');
+      e.armoryTabs[id] = btn;
+      return btn;
+    };
+    const tabs = h('nav', 'armory-tabs', [tabBtn('weapons', 'WEAPONS & GEAR'), tabBtn('defenses', 'DEFENSES & CORE')]);
+    tabs.setAttribute('role', 'tablist');
+
+    // ---- tab 2: core control strip + blueprint cards + pad command grid ----
+    const cmdBtn = (action, text, cls = '') => {
+      const btn = h('button', cls ? `cmd-btn ${cls}` : 'cmd-btn', text);
+      btn.type = 'button';
+      btn.dataset.defAction = action;
+      return btn;
+    };
+    e.coreLv = h('span', 'core-lv', 'LV.1');
+    e.armoryCoreFill = h('i');
+    e.armoryCoreHp = h('span', 'core-hp', '1000 / 1000');
+    e.btnCoreRepair = cmdBtn('repairCore', 'REPAIR +250 ($200)', 'core');
+    e.btnCoreUpgrade = cmdBtn('upgradeCore', 'OVERCHARGE SHIELD +250 MAX ($500)', 'core');
+    e.coreStrip = h('div', 'core-strip', [
+      h('span', 'core-strip-name', 'POWER CORE'),
+      e.coreLv,
+      h('span', 'core-strip-bar', [e.armoryCoreFill]),
+      e.armoryCoreHp,
+      e.btnCoreRepair,
+      e.btnCoreUpgrade,
     ]);
+    e.armoryDefGrid = h('div', 'armory-def-grid');
+    e.armoryPadsGrid = h('div', 'armory-pads-grid');
+
+    e.armoryPanes = {
+      weapons: h('div', 'armory-pane', [
+        h('div', 'armory-section', 'WEAPONS'),
+        e.armoryGrid,
+        h('div', 'armory-section', 'TACTICAL SUPPLIES'),
+        e.armorySupplies,
+      ]),
+      defenses: h('div', 'armory-pane', [
+        e.coreStrip,
+        h('div', 'armory-section', 'DEFENSE BLUEPRINTS'),
+        e.armoryDefGrid,
+        h('div', 'armory-section', 'TACTICAL BUILD PADS'),
+        e.armoryPadsGrid,
+      ]),
+    };
+
+    const frame = h('div', 'armory-frame', [header, tabs, e.armoryPanes.weapons, e.armoryPanes.defenses, e.armoryMsg]);
 
     e.armory = h('section', 'hidden', [frame]);
     e.armory.id = 'armory-overlay';
@@ -249,9 +449,33 @@ export class HUD {
       ev.currentTarget.blur?.();
       this.onArmoryClose?.();
     });
-    // One delegated listener covers every buy / equip button.
+    // One delegated listener covers tabs, defense commands and every buy / equip button.
     e.armory.addEventListener('click', (ev) => {
-      const btn = ev.target instanceof Element ? ev.target.closest('[data-buy]') : null;
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (!target) return;
+
+      const tab = target.closest('.armory-tab[data-tab]');
+      if (tab) {
+        ev.preventDefault();
+        tab.blur?.();
+        this.setArmoryTab(tab.dataset.tab);
+        return;
+      }
+
+      const cmd = target.closest('[data-def-action]');
+      if (cmd) {
+        ev.preventDefault();
+        cmd.blur?.();
+        const action = cmd.dataset.defAction;
+        const raw = cmd.dataset.arg;
+        const arg = raw === undefined ? undefined : PAD_ACTIONS.has(action) ? Number(raw) : raw;
+        this.onDefenseAction?.(action, arg);
+        // Reflect a blueprint pick at once, even if the host refreshes the menu a frame later.
+        if (action === 'select') this._applySelectedBlueprint(arg, this._armoryCredits);
+        return;
+      }
+
+      const btn = target.closest('[data-buy]');
       if (!btn) return;
       ev.preventDefault();
       btn.blur?.();
@@ -314,6 +538,173 @@ export class HUD {
       e.armorySupplies.appendChild(root);
       this._supplyCards.set(s.id, { root, btn, item: s });
     }
+  }
+
+  /**
+   * Build the DEFENSES & CORE blueprint cards once.
+   * configs: [{ id, name, short, price, maxHp, damage, range, color, desc }] (array or id-keyed object)
+   */
+  setDefenseCatalog(configs = []) {
+    const e = this.el;
+    if (!e.armoryDefGrid) return;
+    const list = Array.isArray(configs) ? configs : Object.values(configs || {});
+    const stat = (label, ratio, value) => {
+      const fill = h('i');
+      fill.style.transform = `scaleX(${clamp(ratio, 0.04, 1).toFixed(3)})`;
+      return h('div', 'stat', [h('span', 'stat-label', label), h('span', 'stat-bar', [fill]), h('span', 'stat-value', value)]);
+    };
+
+    this._defenseCards.clear();
+    e.armoryDefGrid.replaceChildren();
+    for (const c of list) {
+      if (!c || !c.id) continue;
+      const btn = h('button', 'cmd-btn primary', `SELECT (${money(c.price)})`);
+      btn.type = 'button';
+      btn.dataset.defAction = 'select';
+      btn.dataset.arg = c.id;
+      const root = h('article', 'dcard', [
+        h('div', 'dcard-top', [h('i', 'dcard-pip'), h('h3', 'dcard-name', String(c.name || c.id).toUpperCase())]),
+        h('p', 'dcard-desc', c.desc || c.description || ''),
+        h('div', 'wcard-stats', [
+          stat('DMG', (c.damage || 0) / 60, String(Math.round(c.damage || 0))),
+          stat('RNG', (c.range || 0) / 24, `${Math.round(c.range || 0)}M`),
+          stat('HP', (c.maxHp || 0) / 700, String(Math.round(c.maxHp || 0))),
+        ]),
+        btn,
+      ]);
+      root.style.setProperty('--c', cssColor(c.color));
+      e.armoryDefGrid.appendChild(root);
+      this._defenseCards.set(c.id, { root, btn, item: c });
+    }
+  }
+
+  /** tabName: 'weapons' | 'defenses'. Returns the tab that is now active. */
+  setArmoryTab(tabName) {
+    const e = this.el;
+    const tab = tabName === 'defenses' ? 'defenses' : 'weapons';
+    this.armoryTab = tab;
+    for (const id of Object.keys(e.armoryTabs || {})) {
+      const on = id === tab;
+      e.armoryTabs[id].classList.toggle('active', on);
+      e.armoryTabs[id].setAttribute('aria-selected', on ? 'true' : 'false');
+      e.armoryPanes[id]?.classList.toggle('hidden', !on);
+    }
+    e.armory?.setAttribute('data-tab', tab);
+    return tab;
+  }
+
+  /** One compact command card per build pad; rebuilt only if the pad count changes. */
+  _ensurePadCards(pads) {
+    if (this._padCards.length === pads.length) return;
+    const grid = this.el.armoryPadsGrid;
+    const btn = (action, index, cls) => {
+      const b = h('button', cls ? `cmd-btn ${cls}` : 'cmd-btn');
+      b.type = 'button';
+      b.dataset.defAction = action;
+      b.dataset.arg = String(index);
+      return b;
+    };
+    this._padCards = [];
+    grid.replaceChildren();
+    pads.forEach((p, i) => {
+      const index = Number.isInteger(p?.id) ? p.id : i;
+      const status = h('div', 'pcard-status', 'EMPTY');
+      const deploy = btn('place', index, 'primary');
+      const up = btn('upgrade', index, '');
+      const rep = btn('repair', index, '');
+      const sell = btn('sell', index, 'sell');
+      const label = h('div', 'pcard-label', [h('b', '', pad(i + 1)), String(p?.label || `PAD ${i + 1}`).toUpperCase()]);
+      const root = h('article', 'pcard', [label, status, h('div', 'pcard-actions', [deploy, up, rep, sell])]);
+      grid.appendChild(root);
+      this._padCards.push({ root, status, deploy, up, rep, sell });
+    });
+  }
+
+  /** Mark the active blueprint on the cards, the pad DEPLOY buttons and the HUD chip. */
+  _applySelectedBlueprint(id, credits = 0, fallbackConfig = null) {
+    const cfg = this._defenseCards.get(id)?.item || fallbackConfig;
+    for (const [cid, card] of this._defenseCards) {
+      const selected = cid === id;
+      const price = card.item.price || 0;
+      setText(card.btn, selected ? 'SELECTED' : `SELECT (${money(price)})`);
+      setClass(card.root, 'selected', selected);
+      setClass(card.root, 'unaffordable', credits < price);
+      setDisabled(card.btn, selected);
+    }
+    if (!cfg) return;
+    const price = cfg.price || 0;
+    const text = `DEPLOY ${String(cfg.short || cfg.name || cfg.id || '').toUpperCase()} (${money(price)})`;
+    for (const pc of this._padCards) {
+      setText(pc.deploy, text);
+      setClass(pc.deploy, 'denied', credits < price);
+    }
+    this._updateBlueprint(cfg, credits);
+  }
+
+  /** d = DefenseSystem.getState() */
+  _updateDefensePane(d, credits = 0) {
+    const e = this.el;
+    if (!d || !e.coreStrip) return;
+
+    // ---- core control strip ----
+    const maxHp = d.coreMaxHp || 0;
+    const hp = Math.max(0, d.coreHp || 0);
+    const ratio = maxHp > 0 ? clamp(hp / maxHp, 0, 1) : 0;
+    setScaleX(e.armoryCoreFill, ratio);
+    setText(e.coreLv, `LV.${d.coreLevel || 1}`);
+    setText(e.armoryCoreHp, `${Math.ceil(hp)} / ${Math.round(maxHp)}`);
+    setClass(e.coreStrip, 'warn', ratio <= 0.55 && ratio > 0.3);
+    setClass(e.coreStrip, 'crit', ratio <= 0.3);
+
+    const full = hp >= maxHp;
+    const repairCost = d.coreRepairCost ?? 200;
+    setText(e.btnCoreRepair, full ? 'CORE AT FULL INTEGRITY' : `REPAIR +250 (${money(repairCost)})`);
+    setDisabled(e.btnCoreRepair, full);
+    setClass(e.btnCoreRepair, 'denied', !full && credits < repairCost);
+
+    const maxed = (d.coreLevel || 1) >= (d.maxCoreLevel ?? 3);
+    const upgradeCost = d.coreUpgradeCost ?? 500;
+    setText(e.btnCoreUpgrade, maxed ? 'SHIELD AT MAX LEVEL' : `OVERCHARGE SHIELD +250 MAX (${money(upgradeCost)})`);
+    setDisabled(e.btnCoreUpgrade, maxed);
+    setClass(e.btnCoreUpgrade, 'denied', !maxed && credits < upgradeCost);
+
+    // ---- pad command grid ----
+    const pads = Array.isArray(d.pads) ? d.pads : [];
+    this._ensurePadCards(pads);
+    const repairPrice = d.repairCost ?? 100;
+    for (let i = 0; i < this._padCards.length; i++) {
+      const pc = this._padCards[i];
+      const s = pads[i]?.defense || null;
+      setClass(pc.root, 'occupied', !!s);
+      setClass(pc.deploy, 'hidden', !!s);
+      setClass(pc.up, 'hidden', !s);
+      setClass(pc.sell, 'hidden', !s);
+      if (!s) {
+        setText(pc.status, 'EMPTY');
+        setClass(pc.rep, 'hidden', true);
+        setClass(pc.status, 'warn', false);
+        setClass(pc.status, 'crit', false);
+        continue;
+      }
+      const hpPct = pct(s.hp, s.maxHp);
+      setAccent(pc.root, cssColor(s.color));
+      setText(pc.status, `${String(s.short || s.type || '').toUpperCase()} LV.${s.level || 1} · ${hpPct}%`);
+      setClass(pc.status, 'warn', hpPct <= 60 && hpPct > 30);
+      setClass(pc.status, 'crit', hpPct <= 30);
+
+      const canLevel = s.upgradeCost !== null && s.upgradeCost !== undefined;
+      setText(pc.up, canLevel ? `UP ${money(s.upgradeCost)}` : 'MAX');
+      setDisabled(pc.up, !canLevel);
+      setClass(pc.up, 'denied', canLevel && credits < s.upgradeCost);
+
+      const damaged = s.hp < s.maxHp * 0.99;
+      setClass(pc.rep, 'hidden', !damaged);
+      setText(pc.rep, `REP ${money(repairPrice)}`);
+      setClass(pc.rep, 'denied', credits < repairPrice);
+      setText(pc.sell, `SELL ${money(s.sellRefund)}`);
+    }
+
+    this._applySelectedBlueprint(d.selectedType, credits, d.selectedConfig || null);
   }
 
   _buildCompass() {
@@ -441,12 +832,16 @@ export class HUD {
 
   // ------------------------------------------------------------------ armory
 
-  /** state = { credits, owned: string[], equippedId, health, maxHealth, armor, maxArmor } */
+  /**
+   * state = { credits, owned: string[], equippedId, health, maxHealth, armor, maxArmor,
+   *           defenses?: DefenseSystem.getState(), tab?: 'weapons' | 'defenses' }
+   */
   showArmory(state) {
     const e = this.el;
     if (!e.armory) return;
     this.armoryOpen = true;
     this.setArmoryMessage('');
+    if (state?.tab) this.setArmoryTab(state.tab);
     if (state) this.updateArmory(state);
     e.armory.classList.remove('hidden');
     e.hud.classList.add('armory-open');
@@ -459,10 +854,12 @@ export class HUD {
     e.hud?.classList.remove('armory-open');
   }
 
-  updateArmory({ credits = 0, owned = [], equippedId = null, health = 0, maxHealth = 100, armor = 0, maxArmor = 100 } = {}) {
+  updateArmory({ credits = 0, owned = [], equippedId = null, health = 0, maxHealth = 100, armor = 0, maxArmor = 100, defenses = null } = {}) {
     const e = this.el;
     if (!e.armory) return;
+    this._armoryCredits = credits;
     setText(e.armoryCredits, money(credits));
+    if (defenses) this._updateDefensePane(defenses, credits);
 
     for (const [id, card] of this._weaponCards) {
       const isOwned = owned.includes(id);
@@ -569,8 +966,12 @@ export class HUD {
     this.el.pause.classList.add('hidden');
   }
 
-  showGameOver({ wave = 0, kills = 0, headshots = 0, accuracy = 0, score = 0 } = {}) {
+  /** reason (optional): e.g. 'POWER CORE BREACHED' — shown in the AAR kicker instead of the KIA line. */
+  showGameOver({ wave = 0, kills = 0, headshots = 0, accuracy = 0, score = 0, reason = '' } = {}) {
     const e = this.el;
+    if (e.aarKicker) {
+      e.aarKicker.textContent = reason ? `${String(reason).toUpperCase()} // SIGNAL LOST` : this._aarKickerDefault;
+    }
     e.aarWave.textContent = pad(wave);
     e.aarKills.textContent = String(kills);
     e.aarHeadshots.textContent = String(headshots);
@@ -601,6 +1002,10 @@ export class HUD {
     this._popSum = 0;
     this._popAt = 0;
     if (e.interact) setClass(e.interact, 'show', false);
+    if (e.coreAlert) setClass(e.coreAlert, 'show', false);
+    if (e.prepPill) setClass(e.prepPill, 'show', false);
+    if (e.bossPanel) setClass(e.bossPanel, 'show', false);
+    this._radarT = RADAR_INTERVAL;
     document.body.classList.remove('low-health');
     document.body.__c_low = undefined;
   }
@@ -675,17 +1080,330 @@ export class HUD {
    * data = { player, weapon, zombies, heading (radians, 0 = north/-Z, clockwise), fps,
    *          credits, armor, ownedWeapons: string[], nearArmory, weaponSlots: [{ id, owned }] }
    * player / weapon / zombies are the respective getState() snapshots.
+   *
+   * Optional (v7 tower defense, all backwards-compatible when omitted):
+   *   defenses  — DefenseSystem.getState() (core, pads, selected blueprint, hoveredTarget, radarDefenses)
+   *   playerPos — { x, z } world position, needed for world-space radar blips
+   *   zombies.boss — null | { name?, hp, maxHp, x?, z? }
+   *   zombies.radar (or data.radarZombies) — [{ x, z, type?, isBoss? }]; falls back to nearestThreats
    */
   update(dt, data = {}) {
-    const { player, weapon, zombies, heading = 0, fps, credits, armor, ownedWeapons, nearArmory, weaponSlots } = data;
+    const { player, weapon, zombies, heading = 0, fps, credits, armor, ownedWeapons, nearArmory, weaponSlots, defenses } = data;
     if (player) this._updateVitals(player, armor);
     if (weapon) this._updateWeapon(weapon, player);
     this._updateSlots(weaponSlots, ownedWeapons);
     this._updateCompass(heading, zombies);
     if (zombies) this._updateWave(zombies);
     if (credits !== undefined) this.setCredits(credits);
-    if (this.el.interact) setClass(this.el.interact, 'show', !!nearArmory && !player?.isDead);
+    this._updateTactical(defenses, zombies, player, credits);
+    this._updateInteract(defenses, nearArmory, player);
+    if (this.armoryOpen && defenses) this._updateDefensePane(defenses, credits ?? this._armoryCredits);
     if (fps !== undefined) this.setFps(fps);
+
+    const step = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.25) : 0.016;
+    this._radarClock += step;
+    this._radarT += step;
+    if (this._radarT >= RADAR_INTERVAL) {
+      this._radarT = 0;
+      this._drawRadar(data);
+    }
+  }
+
+  // ------------------------------------------------------------------ tower defense
+
+  /** Core integrity bar, CORE UNDER ATTACK badge, prep pill, boss bar, blueprint chip. */
+  _updateTactical(d, zombies, player, credits) {
+    const e = this.el;
+    if (!e.corePanel) return;
+
+    setClass(e.corePanel, 'hidden', !d);
+    if (d) {
+      const ratio = d.coreMaxHp > 0 ? clamp(d.coreHp / d.coreMaxHp, 0, 1) : 0;
+      setText(e.corePct, `${pct(d.coreHp, d.coreMaxHp)}%`);
+      setScaleX(e.coreFill, ratio);
+      setClass(e.corePanel, 'warn', ratio <= 0.55 && ratio > 0.3);
+      setClass(e.corePanel, 'crit', ratio <= 0.3);
+      setClass(e.coreAlert, 'show', !!d.coreUnderAttack);
+      const cfg = d.selectedConfig || this._defenseCards.get(d.selectedType)?.item;
+      if (cfg) this._updateBlueprint(cfg, credits);
+    } else {
+      setClass(e.coreAlert, 'show', false);
+    }
+
+    const prep = !!zombies?.betweenWaves && !player?.isDead;
+    setClass(e.prepPill, 'show', prep);
+    if (prep) {
+      const t = zombies.nextWaveTimer;
+      setText(e.prepTimer, Number.isFinite(t) && t > 0 ? `${Math.ceil(t)}s` : 'READY');
+    }
+
+    const boss = zombies?.boss || null;
+    setClass(e.bossPanel, 'show', !!boss);
+    if (boss) {
+      const ratio = bossRatio(boss);
+      setText(e.bossName, String(boss.name || DEFAULT_BOSS_NAME).toUpperCase());
+      setText(e.bossPct, `${ratio > 0 ? Math.max(1, Math.round(ratio * 100)) : 0}%`);
+      setScaleX(e.bossFill, ratio);
+    }
+  }
+
+  _updateBlueprint(cfg, credits) {
+    const e = this.el;
+    if (!e.blueprint || !cfg) return;
+    setText(e.bpName, String(cfg.short || cfg.name || cfg.id || '').toUpperCase());
+    setText(e.bpPrice, money(cfg.price));
+    setAccent(e.bpDot, cssColor(cfg.color));
+    if (credits !== undefined) setClass(e.bpPrice, 'denied', credits < (cfg.price || 0));
+    setClass(e.blueprint, 'show', true);
+  }
+
+  /** Centre-bottom prompt: looked-at pad / defense / core first, armory station as fallback. */
+  _updateInteract(d, nearArmory, player) {
+    const el = this.el.interact;
+    if (!el) return;
+    const t = player?.isDead ? null : d?.hoveredTarget;
+    const chip = (key, text, cls = '') => h('span', cls ? `ib-chip ${cls}` : 'ib-chip', [h('kbd', '', key), text]);
+    let sig = '';
+    let kind = '';
+    let build = null;
+
+    if (t && t.kind === 'empty_pad') {
+      const cfg = t.config || d.selectedConfig || {};
+      const short = String(cfg.short || cfg.name || 'DEFENSE').toUpperCase();
+      const price = t.cost ?? cfg.price ?? 0;
+      const afford = t.canAfford !== false;
+      kind = 'build';
+      sig = `b|${short}|${price}|${afford}`;
+      build = () => [
+        h('kbd', '', 'E'),
+        h('span', 'ib-main', `BUILD ${short}`),
+        h('span', afford ? 'ib-cost' : 'ib-cost denied', `(${money(price)})`),
+        h('em', '', '· [X] SWITCH'),
+      ];
+    } else if (t && t.kind === 'defense' && t.defense) {
+      const s = t.defense;
+      const short = String(s.short || t.config?.short || s.type || 'DEFENSE').toUpperCase();
+      const hpPct = pct(s.hp, s.maxHp);
+      const upCost = t.upgradeCost ?? null;
+      kind = 'defense';
+      sig = `d|${short}|${s.level}|${hpPct}|${upCost}|${!!t.canUpgrade}|${!!t.needsRepair}|${t.repairCost}|${t.sellRefund}`;
+      build = () => [
+        h('span', 'ib-main', `${short} LV.${s.level || 1} · ${hpPct}%`),
+        // Unaffordable upgrades stay visible (tinted red) so the price is always readable.
+        upCost !== null ? chip('E', `UPGRADE (${money(upCost)})`, t.canUpgrade ? '' : 'denied') : h('em', '', 'MAX LEVEL'),
+        t.needsRepair ? chip('H', `REPAIR (${money(t.repairCost)})`) : null,
+        chip('V', `SELL (+${money(t.sellRefund)})`),
+      ];
+    } else if (t && t.kind === 'core' && (t.needsRepair || (t.upgradeCoreCost ?? null) !== null)) {
+      const hpPct = pct(t.coreHp, t.coreMaxHp);
+      const canShield = (t.upgradeCoreCost ?? null) !== null;
+      const repairCost = t.repairCoreCost ?? 200;
+      kind = 'core';
+      sig = `c|${t.coreLevel}|${hpPct}|${!!t.needsRepair}|${repairCost}|${canShield}`;
+      build = () => [
+        h('span', 'ib-main', `POWER CORE LV.${t.coreLevel || 1} · ${hpPct}%`),
+        t.needsRepair ? chip('H', `REPAIR (${money(repairCost)})`) : null,
+        canShield ? chip('TAB', 'SHIELD') : null,
+      ];
+    } else if (nearArmory && !player?.isDead) {
+      kind = 'armory';
+      sig = 'armory';
+      build = () => [h('kbd', '', 'E'), h('span', 'ib-main', 'QUARANTINE ARMORY'), h('em', '', '· [TAB] ANYTIME')];
+    }
+
+    // Keep the old content while fading out; rebuild only when the prompt changes.
+    if (sig && sig !== this._interactSig) {
+      this._interactSig = sig;
+      el.dataset.kind = kind;
+      el.replaceChildren(...build().filter(Boolean));
+    }
+    setClass(el, 'show', !!sig);
+  }
+
+  /** Canvas radar: forward = up, RADAR_RANGE metres to the rim. Called at ~20Hz. */
+  _drawRadar(data) {
+    const ctx = this._radarCtx;
+    if (!ctx) return;
+    const { defenses, zombies, playerPos } = data;
+    const heading = Number.isFinite(data.heading) ? data.heading : 0;
+    const S = RADAR_SIZE;
+    const c = S / 2;
+    const R = c - 2;
+    const k = R / RADAR_RANGE;
+    const sin = Math.sin(heading);
+    const cos = Math.cos(heading);
+    const hasPos = !!playerPos && Number.isFinite(playerPos.x) && Number.isFinite(playerPos.z);
+    const px = hasPos ? playerPos.x : 0;
+    const pz = hasPos ? playerPos.z : 0;
+    const pulse = 0.5 + 0.5 * Math.sin(this._radarClock * 8);
+
+    // World (x, z) -> radar pixels. `pin` clamps out-of-range blips to the rim.
+    let bx = 0;
+    let by = 0;
+    const place = (right, fwd, pin) => {
+      const dist = Math.hypot(right, fwd);
+      const lim = pin ? R - 5 : R - 2;
+      if (dist > lim) {
+        if (!pin) return false;
+        right *= lim / dist;
+        fwd *= lim / dist;
+      }
+      bx = c + right;
+      by = c - fwd;
+      return true;
+    };
+    const project = (wx, wz, pin) => {
+      const dx = wx - px;
+      const dz = wz - pz;
+      return place((dx * cos + dz * sin) * k, (dx * sin - dz * cos) * k, pin);
+    };
+
+    ctx.setTransform(this._radarDpr, 0, 0, this._radarDpr, 0, 0);
+    ctx.clearRect(0, 0, S, S);
+    ctx.shadowBlur = 0;
+    ctx.globalAlpha = 1;
+
+    // ---- range rings + crosshair axes ----
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(236,233,222,0.11)';
+    for (let i = 1; i <= 3; i++) {
+      ctx.beginPath();
+      ctx.arc(c, c, (R * i) / 3 - 0.5, 0, TAU);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(236,233,222,0.07)';
+    ctx.beginPath();
+    ctx.moveTo(c + 0.5, c - R);
+    ctx.lineTo(c + 0.5, c + R);
+    ctx.moveTo(c - R, c + 0.5);
+    ctx.lineTo(c + R, c + 0.5);
+    ctx.stroke();
+
+    // ---- north marker rides the rim ----
+    ctx.font = '700 7px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = COL_AMBER;
+    ctx.fillText('N', c - sin * (R - 6), c - cos * (R - 6) + 0.5);
+
+    if (defenses && hasPos) {
+      // ---- empty build pads: dim hollow cyan rings ----
+      const pads = Array.isArray(defenses.pads) ? defenses.pads : [];
+      ctx.strokeStyle = 'rgba(56,216,255,0.42)';
+      for (let i = 0; i < pads.length; i++) {
+        const p = pads[i];
+        if (!p || p.defense || !project(p.x, p.z, false)) continue;
+        ctx.beginPath();
+        ctx.arc(bx, by, 2.4, 0, TAU);
+        ctx.stroke();
+      }
+
+      // ---- deployed defenses: bright dots in their own colour ----
+      const defs = Array.isArray(defenses.radarDefenses) ? defenses.radarDefenses : null;
+      const count = defs ? defs.length : pads.length;
+      ctx.shadowBlur = 5;
+      for (let i = 0; i < count; i++) {
+        const dfn = defs ? defs[i] : pads[i]?.defense;
+        if (!dfn || !project(dfn.x, dfn.z, false)) continue;
+        const col = cssColor(dfn.color);
+        const hpRatio = dfn.hpRatio ?? (dfn.maxHp > 0 ? dfn.hp / dfn.maxHp : 1);
+        ctx.globalAlpha = hpRatio < 0.3 ? 0.45 + 0.55 * pulse : 1;
+        ctx.fillStyle = col;
+        ctx.shadowColor = col;
+        ctx.beginPath();
+        ctx.arc(bx, by, 2.6, 0, TAU);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // ---- power core: glowing diamond, pinned to the rim when out of range ----
+      const core = defenses.corePos || data.corePos || DEFAULT_CORE_POS;
+      project(core.x, core.z, true);
+      const hit = !!defenses.coreUnderAttack;
+      const coreCol = hit && pulse > 0.5 ? COL_ALERT : COL_CORE;
+      ctx.fillStyle = coreCol;
+      ctx.shadowColor = coreCol;
+      ctx.shadowBlur = 8;
+      diamondPath(ctx, bx, by, 4.2 + (hit ? pulse * 1.4 : 0));
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = 'rgba(236,233,222,0.85)';
+      ctx.stroke();
+    }
+    ctx.shadowBlur = 0;
+
+    // ---- infected: sharp red dots ----
+    const list = data.radarZombies || zombies?.radarZombies || zombies?.radar || zombies?.radarBlips || zombies?.positions;
+    const bosses = this._radarBosses || (this._radarBosses = []);
+    bosses.length = 0;
+    const isBoss = (z) => !!(z.isBoss || z.boss === true || z.type === 'boss' || z.type === 'juggernaut');
+    ctx.fillStyle = '#ff3a33';
+    if (Array.isArray(list) && hasPos) {
+      for (let i = 0; i < list.length; i++) {
+        const z = list[i];
+        if (!z) continue;
+        const zx = z.x ?? z.position?.x ?? z.pos?.x;
+        const zz = z.z ?? z.position?.z ?? z.pos?.z;
+        if (!Number.isFinite(zx) || !Number.isFinite(zz)) continue;
+        const boss = isBoss(z);
+        if (!project(zx, zz, boss)) continue;
+        if (boss) {
+          bosses.push(bx, by);
+          continue;
+        }
+        ctx.beginPath();
+        ctx.arc(bx, by, 1.7, 0, TAU);
+        ctx.fill();
+      }
+    } else if (Array.isArray(zombies?.nearestThreats)) {
+      // Legacy fallback: view-relative bearings (0 = dead ahead, clockwise).
+      const threats = zombies.nearestThreats;
+      for (let i = 0; i < threats.length; i++) {
+        const t = threats[i];
+        if (!t || !Number.isFinite(t.angle) || !Number.isFinite(t.dist)) continue;
+        const boss = isBoss(t);
+        if (!place(Math.sin(t.angle) * t.dist * k, Math.cos(t.angle) * t.dist * k, boss)) continue;
+        if (boss) {
+          bosses.push(bx, by);
+          continue;
+        }
+        ctx.beginPath();
+        ctx.arc(bx, by, 1.7, 0, TAU);
+        ctx.fill();
+      }
+    }
+
+    // ---- boss: larger pulsing crimson diamond (also from zombies.boss when it carries a position) ----
+    const bossState = zombies?.boss;
+    if (bossState && hasPos && bosses.length === 0) {
+      const bp = bossState.position || bossState.pos || bossState;
+      if (Number.isFinite(bp.x) && Number.isFinite(bp.z) && project(bp.x, bp.z, true)) bosses.push(bx, by);
+    }
+    if (bosses.length) {
+      ctx.fillStyle = COL_ALERT;
+      ctx.shadowColor = COL_ALERT;
+      ctx.strokeStyle = '#ffd9d6';
+      for (let i = 0; i < bosses.length; i += 2) {
+        ctx.shadowBlur = 8;
+        diamondPath(ctx, bosses[i], bosses[i + 1], 4 + pulse * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.stroke();
+      }
+    }
+
+    // ---- player: directional arrow, always pointing up ----
+    ctx.shadowBlur = 0;
+    ctx.beginPath();
+    ctx.moveTo(c, c - 5.5);
+    ctx.lineTo(c + 4, c + 4.5);
+    ctx.lineTo(c, c + 2.2);
+    ctx.lineTo(c - 4, c + 4.5);
+    ctx.closePath();
+    ctx.fillStyle = COL_BONE;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+    ctx.stroke();
   }
 
   setCredits(credits) {

@@ -1889,7 +1889,9 @@ export function createEnvironment(scene, textures, assets = null) {
     // north viaduct approach
     [-4.6, -27.2, 0.28], [3.9, -28.0, -0.22],
     // cruiser roadblock + central intersection cover
-    [-3.8, -12.4, 2.15], [6.5, -8.8, 0.48], [-10.5, 7.8, -0.55], [0.6, 12.4, 0.12],
+    // (the old [0.6, 12.4] barrier moved south-west so the Power Core at (0, 14) stands clear in the
+    // sightline from the south courtyard)
+    [-3.8, -12.4, 2.15], [6.5, -8.8, 0.48], [-10.5, 7.8, -0.55], [-9.5, 18.5, 0.25],
     // armory approach
     [18.2, 6.6, 1.52], [18.5, 9.8, 1.44],
     // outer boulevard cover in every quadrant
@@ -1912,6 +1914,9 @@ export function createEnvironment(scene, textures, assets = null) {
     else jerseyB.add(bx, 0, bz, 1, 1, 1, 0, rot, 0);
     addObb(bx, bz, 3, 0.62, rot, 0.85, 'barrier');
   });
+
+  // Evacuation Power Core (0, 0, 14): soft contact shadow grounding it into the wet asphalt.
+  contactBlob(0, 14.0, 4.4, 4.4, 0);
 
   /* -------------------------- sandbag checkpoint ------------------------- */
 
@@ -2437,6 +2442,99 @@ export function createEnvironment(scene, textures, assets = null) {
     }
   }
 
+  /* ---------------- evacuation helicopter searchlights (sky) -------------- */
+
+  // Two unseen helicopters holding station high above the viaduct, raking soft volumetric beams
+  // across the street canyon. Purely additive node-material cones + glow sprites: no real lights.
+  const searchlights = [];
+  for (const [sx, sy, sz, cx, cz, ax, az, wx, wz, ph] of [
+    [-18, 34, -36, -5, -8, 12, 14, 0.13, 0.09, 0.0],
+    [20, 36, -34, 6, 2, 13, 15, 0.11, 0.075, 2.4],
+  ]) {
+    const heli = new THREE.Group();
+    heli.position.set(sx, sy, sz);
+    group.add(heli);
+
+    const coneGeo = new THREE.ConeGeometry(6.8, 44, 24, 1, true);
+    coneGeo.translate(0, -22, 0); // apex at the pivot origin, beam runs down local -Y
+    const { mat, uOpacity } = softConeMaterial(0xc8deff, 0.032);
+    const pivot = new THREE.Group();
+    const cone = new THREE.Mesh(coneGeo, mat);
+    cone.raycast = () => {};
+    cone.castShadow = false;
+    cone.receiveShadow = false;
+    pivot.add(cone);
+    heli.add(pivot);
+
+    // Aviation anti-collision beacons at the beam origin: slow red pulse + white double-strobe.
+    const red = glowSprite(0xff2a1c, 2.6, 0, 0.35, 0, heli, 0.1);
+    const white = glowSprite(0xf2f6ff, 1.5, 0.9, 0.1, 0.4, heli, 0.04);
+    red.material.fog = false;
+    white.material.fog = false;
+    red.raycast = () => {};
+    white.raycast = () => {};
+
+    searchlights.push({ heli, pivot, uOpacity, red, white, y: sy, cx, cz, ax, az, wx, wz, ph });
+  }
+  const _slDown = new THREE.Vector3(0, -1, 0);
+  const _slDir = new THREE.Vector3();
+
+  /* ------------------- prep-phase breach lane floor chevrons ------------- */
+
+  // Three strips of warning chevrons flowing south toward the Power Core; faded in by setPrepMode().
+  const prepLanesGroup = new THREE.Group();
+  prepLanesGroup.name = 'prepLanes';
+  prepLanesGroup.position.y = 0.038;
+  prepLanesGroup.visible = false;
+  group.add(prepLanesGroup);
+  const prepChevrons = [];
+  let prepActive = false;
+  let prepFade = 0;
+  {
+    const ARM = 1.5; // arm length
+    const ANG = 0.62; // arm sweep back from the tip
+    const armGeo = new THREE.PlaneGeometry(ARM, 0.28).rotateX(-Math.PI / 2);
+    const hx = (ARM / 2) * Math.cos(ANG);
+    [
+      [0, -22, 3, 7, 0.0], // centre viaduct lane
+      [-10.5, -6, 6, 4, 1.1], // west flank lane
+      [10.5, -6, 6, 4, 2.2], // east flank lane
+    ].forEach(([lx, z0, z1, n, lanePhase]) => {
+      for (let i = 0; i < n; i++) {
+        const mat = new THREE.MeshBasicMaterial({
+          color: 0xff3824,
+          transparent: true,
+          opacity: 0.0,
+          blending: THREE.NormalBlending,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        });
+        const chevron = new THREE.Group();
+        chevron.position.set(lx, 0, z0 + ((z1 - z0) * i) / (n - 1));
+        // tip points +Z (south), both arms sweep back north, so the V is centred on its slot
+        for (const s of [-1, 1]) {
+          const arm = new THREE.Mesh(armGeo, mat);
+          arm.position.set(s * hx, 0, 0);
+          arm.rotation.y = s * ANG;
+          arm.renderOrder = 3;
+          arm.castShadow = false;
+          arm.receiveShadow = false;
+          arm.raycast = () => {};
+          chevron.add(arm);
+        }
+        prepLanesGroup.add(chevron);
+        prepChevrons.push({ mat, phase: lanePhase - i * 0.9 });
+      }
+    });
+  }
+  function setPrepMode(active, instant = false) {
+    prepActive = !!active;
+    if (instant) {
+      prepFade = prepActive ? 1 : 0;
+      prepLanesGroup.visible = prepActive;
+    }
+  }
+
   /* ------------------------------ perimeter ------------------------------ */
 
   const OUTER = ROAD_HALF + 10;
@@ -2867,6 +2965,37 @@ export function createEnvironment(scene, textures, assets = null) {
       }
     }
 
+    // --- evacuation helicopter searchlights ------------------------------------------
+    for (let i = 0; i < searchlights.length; i++) {
+      const s = searchlights[i];
+      const h = s.heli.position;
+      h.y = s.y + Math.sin(elapsed * 0.5 + s.ph) * 0.5; // gentle hover bob
+      const tx = s.cx + s.ax * Math.sin(elapsed * s.wx + s.ph);
+      const tz = s.cz + s.az * Math.sin(elapsed * s.wz + s.ph * 1.7);
+      _slDir.set(tx - h.x, -h.y, tz - h.z).normalize();
+      s.pivot.quaternion.setFromUnitVectors(_slDown, _slDir);
+      s.uOpacity.value = 0.032 * (0.82 + 0.18 * Math.sin(elapsed * 0.9 + s.ph));
+      const r = 0.5 + 0.5 * Math.sin(elapsed * 2.1 + s.ph);
+      s.red.material.opacity = 0.1 + 0.34 * r * r;
+      const cyc = (elapsed * 0.8 + s.ph * 0.37) % 1;
+      const blip = cyc < 0.06 || (cyc > 0.14 && cyc < 0.2) ? 1 : 0;
+      s.white.material.opacity = 0.04 + 0.5 * blip;
+    }
+
+    // --- prep-phase breach lane chevrons ----------------------------------------------
+    prepFade += ((prepActive ? 1 : 0) - prepFade) * (1 - Math.exp(-dt * 3.5));
+    if (prepFade <= 0.005) {
+      if (!prepActive) prepFade = 0;
+      prepLanesGroup.visible = false;
+    } else {
+      prepLanesGroup.visible = true;
+      for (let i = 0; i < prepChevrons.length; i++) {
+        const c = prepChevrons[i];
+        const w = 0.5 + 0.5 * Math.sin(elapsed * 3.2 + c.phase);
+        c.mat.opacity = prepFade * (0.28 + 0.56 * w * w);
+      }
+    }
+
     // --- storm lightning -----------------------------------------------------------
     lightningTimer -= dt;
     if (lightningTimer <= 0 && flashAge < 0) {
@@ -2909,6 +3038,8 @@ export function createEnvironment(scene, textures, assets = null) {
     shootableMeshes,
     resolveCollision,
     update,
+    // Tower-defense prep phase: fades the animated breach-lane floor chevrons in / out.
+    setPrepMode,
     // In-world Quarantine Armory buy station ([E] prompt anchor) + clean movement clamp for
     // main.js / controller.js.
     armoryPos,

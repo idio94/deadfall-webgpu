@@ -126,6 +126,18 @@ const KILL_CREDITS = { walker: 100, runner: 125, spitter: 180, brute: 350 };
 const HEADSHOT_CREDITS = 50;
 const AGGRO_RANGE = 24;
 const AGGRO_SOUND = { shambler: 'aggro', runner: 'runner_shriek', brute: 'brute_roar', spitter: 'spitter_gurgle' };
+// ---- hybrid tower-defense + boss tunables ----
+const PLAYER_AGGRO_RANGE = 10.5; // inside this the player always outranks defenses / the Power Core
+const PLAYER_AGGRO_TIME = 6.5;   // seconds a zombie hunts the player after being shot by them
+const DEFENSE_SCAN_RANGE = 4.4;
+const CORE_HIT_PAD = 1.35;
+const BURN_FX_INTERVAL = 0.18;
+const BOSS_NAME = 'ALPHA JUGGERNAUT';
+const BOSS_GLOW = 0xff2a14;      // crimson-amber visor / pustule tint
+const BOSS_SCORE = 2500;
+const BOSS_CREDITS = 800;
+// the Alpha reuses the brute rig, clips and behaviour; only its payout differs
+const ALPHA_CFG = { ...ARCHETYPES.brute, score: BOSS_SCORE };
 const WALK_REF_SPEED = 1.45; // m/s the 'Walk' clip covers at 1.8 m height
 const RUN_REF_SPEED = 3.9;
 
@@ -676,6 +688,8 @@ export class ZombieManager {
       spitter: wetEye(0x0b0f07),
     };
     this.bileMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.7, 3.2, 0.35) });
+    // Alpha Juggernaut visor slits on the procedural fallback rig (HDR crimson-amber, blooms)
+    this.bossEyeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.4, 0.5, 0.12) });
 
     // ---- containers ----
     this.zombies = [];
@@ -729,6 +743,9 @@ export class ZombieManager {
     this.spawnTimer = 0;
     this.maxAlive = 12;
     this.aliveCount = 0;
+    this.isPrepPhase = false;
+    this._aliveCache = [];
+    this._defenseSys = null;
 
     // ---- stats ----
     this.kills = 0;
@@ -1339,7 +1356,43 @@ export class ZombieManager {
     return rig;
   }
 
+  /** Alpha Juggernaut: crimson-amber visor / glow materials with boosted emissive (undone on release). */
+  _applyBossLook(rig) {
+    const saved = [];
+    const tint = (mat, intensity) => {
+      if (!mat || !mat.emissive) return;
+      saved.push({ mat, color: mat.emissive.clone(), intensity: mat.emissiveIntensity });
+      mat.emissive.setHex(BOSS_GLOW);
+      mat.emissiveIntensity = intensity;
+    };
+    if (rig.glowMats) {
+      for (let i = 0; i < rig.glowMats.length; i++) tint(rig.glowMats[i].mat, Math.max(1.6, rig.glowMats[i].base * 2.6));
+    }
+    if (rig.visorMat) tint(rig.visorMat, 1.8);
+    // no authored glow at all: a faint furnace heat on the armour so the Boss still reads at a glance
+    if (!saved.length && rig.soldier && rig.bodyMat) tint(rig.bodyMat, 0.14);
+    rig.bossSaved = saved;
+    // procedural fallback rig: swap the shared amber slit material for the boss one
+    if (!rig.soldier && rig.eyes) {
+      for (let i = 0; i < rig.eyes.length; i++) rig.eyes[i].material = this.bossEyeMat;
+    }
+  }
+
+  _clearBossLook(rig) {
+    const saved = rig.bossSaved;
+    if (!saved) return;
+    for (let i = 0; i < saved.length; i++) {
+      saved[i].mat.emissive.copy(saved[i].color);
+      saved[i].mat.emissiveIntensity = saved[i].intensity;
+    }
+    rig.bossSaved = null;
+    if (!rig.soldier && rig.eyes && this.eyeMats[rig.type]) {
+      for (let i = 0; i < rig.eyes.length; i++) rig.eyes[i].material = this.eyeMats[rig.type];
+    }
+  }
+
   _releaseRig(rig) {
+    if (rig.bossSaved) this._clearBossLook(rig);
     rig.root.visible = false;
     this.scene.remove(rig.root);
     this.pool[rig.type].push(rig);
@@ -1350,12 +1403,15 @@ export class ZombieManager {
   // -------------------------------------------------------------------------------------------
 
   _spawn(type, x, z, showcase) {
-    const cfg = ARCHETYPES[type];
+    // 'alpha' = Boss: brute rig / clips / behaviour (z.type stays 'brute'), flagged with isBoss
+    const isAlpha = type === 'alpha';
+    if (isAlpha) type = 'brute';
+    const cfg = isAlpha ? ALPHA_CFG : ARCHETYPES[type];
     const rig = this._acquireRig(type);
     const id = this._nextId++;
     const w = Math.max(0, this.wave - 1);
-    const scaleMul = rnd(0.95, 1.06);
-    const scale = cfg.scale * scaleMul;
+    const scaleMul = isAlpha ? 1 : rnd(0.95, 1.06);
+    const scale = isAlpha ? ARCHETYPES.brute.scale * 1.32 : cfg.scale * scaleMul;
 
     rig.root.position.set(x, 0, z);
     rig.root.scale.setScalar(scale);
@@ -1396,12 +1452,26 @@ export class ZombieManager {
       groanT: rnd(1, 7),
       fallDir: -1, deathRoll: 0, corpseT: 0, decalDone: false,
       wx: x, wz: z, wanderT: 0,
+      playerAggroT: 0,
+      burnT: 0, burnDps: 0, burnFxT: 0,
+      isBoss: false, bossName: '',
     };
+    if (isAlpha) {
+      z0.isBoss = true;
+      z0.bossName = BOSS_NAME;
+      z0.hp = 2200 + Math.max(0, this.wave - 5) * 350;
+      z0.maxHp = z0.hp;
+      z0.damage = 42;
+      z0.speed = ARCHETYPES.brute.speed * 1.08;
+      z0.radius = ARCHETYPES.brute.radius * 1.28;
+      this._applyBossLook(rig);
+    }
     this.zombies.push(z0);
     this.byId.set(id, z0);
     this._targetsDirty = true;
 
     if (type === 'brute' && !showcase) this._zsound('brute', 12, id);
+    if (isAlpha && !showcase) this._zsound('brute_roar', 6, id);
     return z0;
   }
 
@@ -1454,6 +1524,25 @@ export class ZombieManager {
   // Wave Director
   // -------------------------------------------------------------------------------------------
 
+  /** Build / prep countdown before `nextWave`. The director starts the wave when it expires. */
+  startPrepPhase(duration = 15, nextWave = 1) {
+    for (let i = this.zombies.length - 1; i >= 0; i--) {
+      if (this.zombies[i].showcase) this._removeAt(i);
+    }
+    this.wave = Math.max(0, (nextWave | 0) - 1);
+    this.betweenWaves = true;
+    this.nextWaveTimer = Math.max(1, Number(duration) || 15);
+    this.isPrepPhase = true;
+    this.spawnQueue.length = 0;
+  }
+
+  /** Skip the prep phase / between-wave breather. @returns {boolean} true if a wave was started */
+  skipPrepPhase() {
+    if (!this.betweenWaves) return false;
+    this.startWave(this.wave + 1);
+    return true;
+  }
+
   startWave(waveNum) {
     const n = Math.max(1, waveNum | 0);
 
@@ -1463,6 +1552,7 @@ export class ZombieManager {
     }
 
     this.wave = n;
+    this.isPrepPhase = false;
     this.betweenWaves = false;
     this.nextWaveTimer = 0;
 
@@ -1494,6 +1584,16 @@ export class ZombieManager {
       }
       for (let i = 0; i < lead.length; i++) q.push(lead[i]);
     }
+    // Boss wave (5, 10, 15, ...): the Alpha Juggernaut strides in right behind two lead walkers
+    if (n % 5 === 0) {
+      let lead = 0;
+      for (let i = 0; i < 2; i++) {
+        const at = q.lastIndexOf('shambler');
+        if (at >= 0) { q.splice(at, 1); lead++; }
+      }
+      q.push('alpha');
+      for (let i = 0; i < lead; i++) q.push('shambler');
+    }
 
     this.maxAlive = Math.min(10 + n * 3, 40);
     this.spawnInterval = Math.max(0.3, 1.5 - 0.09 * n);
@@ -1501,7 +1601,7 @@ export class ZombieManager {
   }
 
   _director(dt, px, pz, env) {
-    if (this.wave <= 0) return;
+    if (this.wave <= 0 && !this.betweenWaves) return; // idle (a prep phase before wave 1 still counts down)
 
     if (this.betweenWaves) {
       this.nextWaveTimer -= dt;
@@ -1514,7 +1614,7 @@ export class ZombieManager {
       if (this.spawnTimer <= 0 && this.aliveCount < this.maxAlive) {
         const type = this.spawnQueue.pop();
         this._pickSpawn(env, px, pz, _v);
-        if (env && env.resolveCollision) env.resolveCollision(_v, ARCHETYPES[type].radius);
+        if (env && env.resolveCollision) env.resolveCollision(_v, (type === 'alpha' ? ARCHETYPES.brute : ARCHETYPES[type]).radius);
         this._spawn(type, _v.x, _v.z, false);
         this.aliveCount++;
         // occasional surge: a tight cluster pours out together
@@ -1523,7 +1623,7 @@ export class ZombieManager {
     } else if (this.aliveCount === 0) {
       // wave cleared -> breather + guaranteed resupply
       this.betweenWaves = true;
-      this.nextWaveTimer = this.wave % 5 === 0 ? 14 : 9;
+      this.nextWaveTimer = this.wave % 5 === 0 ? 25 : 20; // tactical build time between rounds
       this._queueDrop('ammo');
       if (this.wave % 2 === 0) this._queueDrop('medkit');
       if (this.wave % 3 === 0) this._queueDrop('grenade');
@@ -1550,9 +1650,11 @@ export class ZombieManager {
     return this._targets;
   }
 
-  damageZombie(zombieId, damage, hitZone, hitPoint, hitDir) {
+  damageZombie(zombieId, damage, hitZone, hitPoint, hitDir, opts = null) {
     const z = this.byId.get(zombieId);
     if (!z || !z.alive) return { killed: false, isHeadshot: false, score: 0, zombie: null, credits: 0 };
+    // the player shooting a zombie pulls its aggro off the defenses / Power Core
+    if (!opts || opts.source !== 'turret') z.playerAggroT = PLAYER_AGGRO_TIME;
 
     const isHeadshot = hitZone === 'head';
     let dmg = damage;
@@ -1562,7 +1664,7 @@ export class ZombieManager {
 
     const killed = this._applyDamage(z, dmg, hitZone, hitDir, isHeadshot);
     let score;
-    if (killed) score = Math.round(z.cfg.score * (isHeadshot ? 1.5 : 1));
+    if (killed) score = this._scoreFor(z, isHeadshot);
     else score = isHeadshot ? 25 : 10;
     if (!z.showcase) this.score += score;
 
@@ -1575,7 +1677,57 @@ export class ZombieManager {
   }
 
   _creditsFor(z, isHead) {
+    if (z.isBoss) return BOSS_CREDITS;
     return (KILL_CREDITS[VARIANT[z.type]] || 100) + (isHead ? HEADSHOT_CREDITS : 0);
+  }
+
+  _scoreFor(z, isHead) {
+    if (z.isBoss) return BOSS_SCORE;
+    return Math.round(z.cfg.score * (isHead ? 1.5 : 1));
+  }
+
+  /** Kill from a non-bullet source (burn DoT, shock barricade): plays the normal death, banks the score. */
+  _killByEffect(z) {
+    z.hp = 0;
+    this._kill(z, false, -1);
+    if (!z.showcase) this.score += this._scoreFor(z, false);
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Turret / defense integration
+  // -------------------------------------------------------------------------------------------
+
+  /**
+   * Live hostile zombies for turret targeting. The returned array is reused between calls
+   * (entries are fresh); `position` is the zombie's live ground-level Vector3 — do not mutate it.
+   */
+  getAliveZombies() {
+    const out = this._aliveCache;
+    out.length = 0;
+    for (let i = 0; i < this.zombies.length; i++) {
+      const z = this.zombies[i];
+      if (!z.alive || z.showcase) continue;
+      out.push({
+        id: z.id, position: z.position, scale: z.scale, radius: z.radius,
+        hp: z.hp, maxHp: z.maxHp, type: z.type, isBoss: !!z.isBoss,
+      });
+    }
+    return out;
+  }
+
+  applySlow(zombieId, dur = 2.0) {
+    const z = this.byId.get(zombieId);
+    if (!z || !z.alive) return false;
+    z.slowT = Math.max(z.slowT, dur);
+    return true;
+  }
+
+  applyBurn(zombieId, dps = 16, dur = 3.0) {
+    const z = this.byId.get(zombieId);
+    if (!z || !z.alive) return false;
+    z.burnT = Math.max(z.burnT, dur);
+    z.burnDps = Math.max(z.burnDps, dps);
+    return true;
   }
 
   damageRadius(center, radius, maxDamage) {
@@ -1699,11 +1851,16 @@ export class ZombieManager {
           credits: this._creditsFor(z, isHead),
           archetype: z.type,                // internal id (matches getState().nearestThreats[].type)
           id: z.id,
-          score: Math.round(z.cfg.score * (isHead ? 1.5 : 1)),
+          score: this._scoreFor(z, isHead),
           wave: this.wave,
+          isBoss: !!z.isBoss,
         });
       }
-      if (z.type === 'brute') {
+      if (z.isBoss) {
+        // guaranteed Boss spoils, dropped either side of the corpse
+        this._queueDrop('medkit', z.position.x + 0.9, z.position.z);
+        this._queueDrop('ammo', z.position.x - 0.9, z.position.z);
+      } else if (z.type === 'brute') {
         this._queueDrop(Math.random() < 0.5 ? 'medkit' : 'grenade', z.position.x, z.position.z);
       } else if (Math.random() < 0.07) {
         const r = Math.random();
@@ -1716,10 +1873,11 @@ export class ZombieManager {
   // Frame update
   // -------------------------------------------------------------------------------------------
 
-  update(dt, elapsed, playerPos, env, onPlayerHit, onPickup) {
+  update(dt, elapsed, playerPos, env, onPlayerHit, onPickup, defenseSys = null) {
     if (!(dt > 0)) return;
     if (dt > 0.1) dt = 0.1;
     this._dt = dt;
+    this._defenseSys = defenseSys || null;
     this._elapsed = elapsed;
     const px = playerPos ? playerPos.x : 0;
     const py = playerPos ? playerPos.y : 1.7;
@@ -1744,10 +1902,10 @@ export class ZombieManager {
 
     const list = this.zombies;
     for (let i = list.length - 1; i >= 0; i--) {
-      if (this._updateZombie(list[i], dt, elapsed, px, pz, py, env, onPlayerHit)) this._removeAt(i);
+      if (this._updateZombie(list[i], dt, elapsed, px, pz, py, env, onPlayerHit, defenseSys)) this._removeAt(i);
     }
 
-    this._updateProjectiles(dt, px, py, pz, env, onPlayerHit);
+    this._updateProjectiles(dt, px, py, pz, env, onPlayerHit, defenseSys);
     this._updateDrops(dt, elapsed, px, pz, env, onPickup);
     this._updateThreats(px, pz);
 
@@ -1799,7 +1957,7 @@ export class ZombieManager {
   }
 
   /** @returns {boolean} true when the zombie is finished and should be recycled */
-  _updateZombie(z, dt, elapsed, px, pz, py, env, onPlayerHit) {
+  _updateZombie(z, dt, elapsed, px, pz, py, env, onPlayerHit, defenseSys = null) {
     const cfg = z.cfg;
     const rig = z.rig;
     const pos = z.position;
@@ -1853,13 +2011,57 @@ export class ZombieManager {
     if (z.staggerT > 0) z.staggerT -= dt;
     if (z.slowT > 0) z.slowT -= dt;
     if (z.attackCd > 0) z.attackCd -= dt;
+    if (z.playerAggroT > 0) z.playerAggroT -= dt;
     const sd = Math.exp(-9 * dt);
     z.stagX *= sd; z.stagZ *= sd;
 
+    // ---------------- burning DoT (incendiary turrets) ----------------
+    if (z.burnT > 0) {
+      z.burnT -= dt;
+      z.hp -= z.burnDps * dt;
+      z.burnFxT -= dt;
+      if (z.burnFxT <= 0) {
+        z.burnFxT = BURN_FX_INTERVAL;
+        if (this.vfx) {
+          // small orange flame licking up off the chest
+          this.vfx.glow?.spawn(
+            pos.x + rnd(-0.16, 0.16) * z.scale, 1.15 * z.scale + rnd(-0.14, 0.14), pos.z + rnd(-0.16, 0.16) * z.scale,
+            0, rnd(0.5, 1.0), 0,
+            0.42, 0.34 * z.scale, 0.08,
+            1.6, 0.58, 0.12, 0.8, 1.2, 0.6,
+          );
+        }
+      }
+      if (z.burnT <= 0) { z.burnT = 0; z.burnDps = 0; }
+      if (z.hp <= 0) {
+        this._killByEffect(z); // death animation plays from the next frame
+        return false;
+      }
+    }
+
     // ---------------- target selection ----------------
-    const dxp = px - pos.x, dzp = pz - pos.z;
-    let dist = Math.hypot(dxp, dzp);
-    z._dist = dist;
+    // Player distance always drives vocals / audio; `dist` + dxp/dzp track the ACTIVE target.
+    const distPlayer = Math.hypot(px - pos.x, pz - pos.z);
+    z._dist = distPlayer;
+    let targetKind = 'player';
+    let targetDef = null;
+    let targetX = px, targetZ = pz;
+    let hitRange = cfg.attackRange;
+    if (!z.showcase && defenseSys && defenseSys.corePos && !(distPlayer < PLAYER_AGGRO_RANGE || z.playerAggroT > 0)) {
+      const def = defenseSys.getNearestDefenseTarget?.(pos.x, pos.z, DEFENSE_SCAN_RANGE);
+      if (def) {
+        targetKind = 'defense';
+        targetDef = def;
+        targetX = def.x; targetZ = def.z;
+        hitRange = cfg.attackRange + (def.radius || 0.9);
+      } else {
+        targetKind = 'core';
+        targetX = defenseSys.corePos.x; targetZ = defenseSys.corePos.z;
+        hitRange = cfg.attackRange + CORE_HIT_PAD;
+      }
+    }
+    const dxp = targetX - pos.x, dzp = targetZ - pos.z;
+    let dist = targetKind === 'player' ? distPlayer : Math.hypot(dxp, dzp);
     let tx, tz;
     if (z.showcase) {
       z.wanderT -= dt;
@@ -1874,9 +2076,9 @@ export class ZombieManager {
       dist = Infinity; // never engage on the title screen
     } else {
       // flanking offset shrinks as the zombie closes in, so hordes fan out then converge
-      const fr = Math.min(z.flankR, Math.max(0, (dist - 3) * 0.5));
-      tx = px + Math.cos(z.flankA) * fr;
-      tz = pz + Math.sin(z.flankA) * fr;
+      const fr = Math.min(z.flankR, Math.max(0, (dist - (targetKind === 'player' ? 3 : hitRange + 1.2)) * 0.5));
+      tx = targetX + Math.cos(z.flankA) * fr;
+      tz = targetZ + Math.sin(z.flankA) * fr;
     }
 
     let dirX = tx - pos.x, dirZ = tz - pos.z;
@@ -1891,15 +2093,33 @@ export class ZombieManager {
       z.actT += dt / cfg.attackDur;
       if (!z.fired && z.actT >= 0.52) {
         z.fired = true;
-        this._zsound('attack', dist, z.voiceId);
+        this._zsound('attack', distPlayer, z.voiceId);
         if (z.type === 'brute' && this.vfx) {
           // ground-pound debris where the fists land
           _v2.set(pos.x + Math.sin(z.yaw) * 1.5, 0.05, pos.z + Math.cos(z.yaw) * 1.5);
           this.vfx.spawnImpactSparks(_v2, _upVec);
         }
-        if (dist < cfg.attackRange + 0.7 && onPlayerHit) {
-          _src.set(pos.x, 1.2 * z.scale, pos.z);
-          onPlayerHit(z.damage, _src);
+        if (dist < hitRange + 0.7) {
+          if (targetKind === 'player') {
+            if (onPlayerHit) {
+              _src.set(pos.x, 1.2 * z.scale, pos.z);
+              onPlayerHit(z.damage, _src);
+            }
+          } else if (targetKind === 'defense') {
+            const res = defenseSys.damageDefense?.(targetDef.padIndex, z.damage, z);
+            if (res?.shockDamage) {
+              // electrified barricade bites back
+              z.hp -= res.shockDamage;
+              z.slowT = Math.max(z.slowT, res.slowDur || 1.2);
+              z.staggerT = Math.max(z.staggerT, 0.25);
+              if (z.hp <= 0) {
+                this._killByEffect(z);
+                return false;
+              }
+            }
+          } else {
+            defenseSys.damageCore?.(z.damage);
+          }
         }
       }
       if (z.actT >= 1) {
@@ -1911,7 +2131,7 @@ export class ZombieManager {
       z.actT += dt / cfg.spitDur;
       if (!z.fired && z.actT >= 0.6) {
         z.fired = true;
-        this._fireSpit(z, px, py, pz, dist);
+        this._fireSpit(z, targetX, py, targetZ, dist, targetKind, targetDef, distPlayer);
       }
       if (z.actT >= 1) {
         z.state = ST_CHASE;
@@ -1922,9 +2142,9 @@ export class ZombieManager {
       speed = z.speed;
       if (z.showcase) speed *= z.type === 'runner' ? 0.35 : 0.6;
 
-      if (dist < cfg.attackRange) {
+      if (dist < hitRange) {
         faceX = dxp; faceZ = dzp;
-        if (dist < cfg.attackRange * 0.8) speed = 0;
+        if (dist < hitRange * 0.8) speed = 0;
         if (z.attackCd <= 0 && z.staggerT <= 0) {
           z.state = ST_ATTACK;
           z.actT = 0;
@@ -1963,7 +2183,7 @@ export class ZombieManager {
         const rx = dirX * ca + dirZ * sa;
         const rz = -dirX * sa + dirZ * ca;
         dirX = rx; dirZ = rz;
-        if (z.state === ST_CHASE && dist >= cfg.attackRange) { faceX = dirX; faceZ = dirZ; }
+        if (z.state === ST_CHASE && dist >= hitRange) { faceX = dirX; faceZ = dirZ; }
       }
 
       if (z.staggerT > 0) speed *= 0.2;
@@ -2010,8 +2230,9 @@ export class ZombieManager {
       rig.root.rotation.y = z.yaw;
     }
 
-    // ---------------- vocals ----------------
+    // ---------------- vocals (always relative to the listener, whatever the active target) ----------------
     if (!z.showcase) {
+      dist = distPlayer;
       // first sighting (once per zombie): each archetype announces itself in its own voice
       if (!z.aggro && dist < AGGRO_RANGE) {
         z.aggroT -= dt;
@@ -2374,7 +2595,11 @@ export class ZombieManager {
   // Acid projectiles
   // -------------------------------------------------------------------------------------------
 
-  _fireSpit(z, px, py, pz, dist) {
+  /**
+   * (px, pz) is the active target; `kind` 'core' / 'defense' lobs at a fixed 1.3 m height instead
+   * of the player's chest. `soundDist` is the listener distance for the spit cue.
+   */
+  _fireSpit(z, px, py, pz, dist, kind = 'player', def = null, soundDist = dist) {
     let p = null;
     for (let i = 0; i < this.projectiles.length; i++) {
       if (!this.projectiles[i].active) { p = this.projectiles[i]; break; }
@@ -2385,9 +2610,13 @@ export class ZombieManager {
     const ox = z.position.x + fx * 0.45;
     const oy = 1.4 * z.scale;
     const oz = z.position.z + fz * 0.45;
-    const ty = Math.max(0.3, py - 0.45);
+    const ty = kind === 'player' ? Math.max(0.3, py - 0.45) : 1.3;
     const T = clamp(dist / 12, 0.55, 1.4);
 
+    p.kind = kind;
+    p.tx = px; p.tz = pz;
+    p.tr = kind === 'defense' ? ((def && def.radius) || 0.9) : CORE_HIT_PAD;
+    p.padIndex = def ? def.padIndex : -1;
     p.active = true;
     p.age = 0;
     p.vx = (px - ox) / T;
@@ -2399,10 +2628,10 @@ export class ZombieManager {
     p.mesh.scale.setScalar(0.22);
     p.mesh.visible = true;
 
-    this._zsound('spit', dist, z.voiceId);
+    this._zsound('spit', soundDist, z.voiceId);
   }
 
-  _updateProjectiles(dt, px, py, pz, env, onPlayerHit) {
+  _updateProjectiles(dt, px, py, pz, env, onPlayerHit, defenseSys = null) {
     const colliders = env && env.colliders;
     for (let i = 0; i < this.projectiles.length; i++) {
       const p = this.projectiles[i];
@@ -2416,7 +2645,11 @@ export class ZombieManager {
 
       const ddx = m.x - px, ddy = m.y - (py - 0.5), ddz = m.z - pz;
       const direct = ddx * ddx + ddy * ddy + ddz * ddz < 0.72;
-      let splash = direct || m.y <= 0.06 || p.age > 5;
+      // siege shot: bursts on the Power Core / defense it was lobbed at
+      const siege = defenseSys && (p.kind === 'core' || p.kind === 'defense');
+      const sdx = siege ? m.x - p.tx : 0, sdz = siege ? m.z - p.tz : 0;
+      const structHit = siege && sdx * sdx + sdz * sdz < p.tr * p.tr && m.y < 2.6;
+      let splash = direct || structHit || m.y <= 0.06 || p.age > 5;
 
       if (!splash && colliders) {
         for (let c = 0; c < colliders.length; c++) {
@@ -2433,6 +2666,13 @@ export class ZombieManager {
       p.mesh.visible = false;
       if (m.y < 0.06) m.y = 0.06;
       if (this.vfx) this.vfx.spawnAcidSplash(m);
+
+      // direct hit, or it burst on the structure's own collider / the ground right beside it
+      if (siege && (structHit || Math.hypot(sdx, sdz) < p.tr + 0.9)) {
+        const dmg = structHit ? p.damage : p.damage * 0.5;
+        if (p.kind === 'core') defenseSys.damageCore?.(dmg);
+        else if (p.padIndex >= 0) defenseSys.damageDefense?.(p.padIndex, dmg, null);
+      }
 
       if (onPlayerHit) {
         _src.set(p.sx, 1.2, p.sz);
@@ -2625,7 +2865,18 @@ export class ZombieManager {
       const t = this._threats[i];
       nearestThreats[i] = { angle: t.angle, dist: t.dist, type: t.type };
     }
+    const radarZombies = [];
+    let aliveBoss = null;
+    for (let i = 0; i < this.zombies.length; i++) {
+      const z = this.zombies[i];
+      if (!z.alive || z.showcase) continue;
+      radarZombies.push({ x: z.position.x, z: z.position.z, isBoss: !!z.isBoss, type: z.type });
+      if (z.isBoss && !aliveBoss) aliveBoss = z;
+    }
     return {
+      radarZombies,
+      isPrepPhase: !!this.isPrepPhase,
+      boss: aliveBoss ? { name: aliveBoss.bossName, hp: Math.max(0, aliveBoss.hp), maxHp: aliveBoss.maxHp } : null,
       wave: this.wave,
       remaining: this.spawnQueue.length + this.aliveCount,
       aliveCount: this.aliveCount,
@@ -2654,11 +2905,13 @@ export class ZombieManager {
     this.pendingDrops.length = 0;
 
     this.wave = 0;
+    this.isPrepPhase = false;
     this.betweenWaves = false;
     this.nextWaveTimer = 0;
     this.spawnQueue.length = 0;
     this.spawnTimer = 0;
     this.aliveCount = 0;
+    this._aliveCache.length = 0;
     this.kills = 0;
     this.headshots = 0;
     this.score = 0;

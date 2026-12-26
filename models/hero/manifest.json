@@ -1,0 +1,8 @@
+{
+  "_comment": "Drop custom AAA .glb files into public/models/hero/ and map any slot below to override the built-in model with zero code changes.",
+  "zombie": null,
+  "pistol": null,
+  "rifle": null,
+  "shotgun": null,
+  "vehicle": null
+}
